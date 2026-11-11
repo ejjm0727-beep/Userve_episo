@@ -14,8 +14,8 @@ GoogleService-Info.plist
 *.aac
 *.flac
 *.ogg
-/research/data/
-/research/outputs/
+/ai/data/
+/ai/outputs/
 /server/data/
 **/recordings/
 
