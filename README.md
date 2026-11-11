@@ -21,9 +21,9 @@
 
 ```
 app/        Flutter 모바일 앱 (아직 생성 전, app/README.md 참고)
-server/     Python FastAPI 서버
-research/   연계 논문용 실험 코드 (장면 선정 기준 적용 전·후 비교)
-docs/       설계 문서·회의록
+  lib/ui/   공통 디자인 코드 (색상·글꼴·공통 부품)
+server/     Python FastAPI 서버 (API, 동의·권한, 저장)
+ai/         AI 처리 모듈 (음성 분석, 장면 선정, 웹툰 생성)
 ```
 
 ## 기술 스택 (1안, 검토 중)
@@ -40,13 +40,23 @@ docs/       설계 문서·회의록
 
 - 앱: [`app/README.md`](app/README.md)
 - 서버: [`server/README.md`](server/README.md)
+- AI: [`ai/README.md`](ai/README.md)
 
 ## 협업 규칙
 
-- `main`에 직접 push하지 않고, 기능별 브랜치(`feat/녹음-화면`, `fix/업로드-재시도` 등)를 만들어 PR로 합칩니다.
-- **녹음 파일, API 키, `.env` 파일은 절대 커밋하지 않습니다.** (`.gitignore`에 등록되어 있음)
-- 커밋 메시지와 PR 설명은 한국어로 써도 됩니다.
+**작업 전에 [`CONTRIBUTING.md`](CONTRIBUTING.md)를 꼭 읽어 주세요.**
+
+- `main`에는 직접 push하지 않습니다. 브랜치 → PR → 리뷰 → 머지로만 합칩니다.
+- 브랜치 이름은 `영역/작업내용` (`app/`, `ui/`, `server/`, `ai/`)
+- **녹음 파일, API 키, `.env` 파일은 절대 커밋하지 않습니다.**
 
 ## 팀
 
-팀 Userve(유저브): 이민용(팀장), 송도헌, 이영현, 김정호, 윤지수 · 지도교수 김정이 교수님
+팀 Userve(유저브) · 지도교수 김정이 교수님
+
+| 영역 | 담당 |
+|---|---|
+| 프론트(앱) | 이민용(팀장), 김정호 |
+| UI | 윤지수 |
+| 서버 | 이영현 |
+| AI | 송도헌 |
