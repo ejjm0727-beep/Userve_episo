@@ -1,0 +1,56 @@
+# --- 비밀 정보 ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+google-services.json
+GoogleService-Info.plist
+
+# --- 녹음·생성 데이터 (개인정보, 커밋 금지) ---
+*.wav
+*.m4a
+*.mp3
+*.aac
+*.flac
+*.ogg
+/research/data/
+/research/outputs/
+/server/data/
+**/recordings/
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+.ipynb_checkpoints/
+
+# --- Flutter / Dart ---
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+build/
+**/ios/Pods/
+**/ios/.symlinks/
+**/ios/Flutter/Generated.xcconfig
+**/ios/Flutter/flutter_export_environment.sh
+**/android/.gradle/
+**/android/local.properties
+**/android/app/debug
+**/android/app/profile
+**/android/app/release
+*.iml
+
+# --- OS / IDE ---
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
