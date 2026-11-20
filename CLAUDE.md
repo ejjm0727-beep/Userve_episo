@@ -3,7 +3,7 @@
 대면 모임(주로 술자리)의 대화를 분석해 장면 후보를 추천하고, 사용자가 고른 장면을 4컷 웹툰으로 만들어 모임별 회차로 쌓는 모바일 앱. 졸업작품 프로젝트.
 
 ## 구조
-- `app/` Flutter 앱 (패키지 이름 `episo`). `app/lib/ui/`는 공통 디자인 코드(UI 담당)
+- `app/` Flutter 앱. 화면·기능은 `lib/features/<기능>/`, 공통 디자인은 `lib/ui/`(UI 담당), 서버 연결은 `lib/data/`. PR마다 GitHub Actions(`app-ci`)가 `flutter analyze`·`flutter test`를 돌린다
 - `server/` FastAPI 서버 (API, 동의·권한, 저장). AI 로직은 두지 않고 `ai/`를 불러 쓴다
 - `ai/` AI 처리 모듈 (음성 분석, 장면 선정, 웹툰 생성)
 - 브랜치 규칙과 담당은 `CONTRIBUTING.md` 참고

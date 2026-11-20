@@ -20,7 +20,7 @@
 ## 저장소 구조
 
 ```
-app/        Flutter 모바일 앱 (아직 생성 전, app/README.md 참고)
+app/        Flutter 모바일 앱 (프론트에서 프로젝트를 올릴 예정, CONTRIBUTING.md 6장 참고)
   lib/ui/   공통 디자인 코드 (색상·글꼴·공통 부품)
 server/     Python FastAPI 서버 (API, 동의·권한, 저장)
 ai/         AI 처리 모듈 (음성 분석, 장면 선정, 웹툰 생성)
@@ -38,7 +38,7 @@ ai/         AI 처리 모듈 (음성 분석, 장면 선정, 웹툰 생성)
 
 ## 시작하기
 
-- 앱: [`app/README.md`](app/README.md)
+- 앱: [`CONTRIBUTING.md` 6장](CONTRIBUTING.md#6-프론트flutter-작업-규칙)
 - 서버: [`server/README.md`](server/README.md)
 - AI: [`ai/README.md`](ai/README.md)
 
