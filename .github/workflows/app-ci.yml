@@ -1,0 +1,56 @@
+# 앱(Flutter) 자동 검사
+# app/ 폴더가 바뀐 PR과 main 반영 시, GitHub 서버에서 분석과 테스트를 실행합니다.
+name: app-ci
+
+on:
+  pull_request:
+    paths:
+      - "app/**"
+      - ".github/workflows/app-ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "app/**"
+      - ".github/workflows/app-ci.yml"
+
+jobs:
+  flutter:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Flutter 프로젝트가 있는지 확인
+        id: check
+        run: |
+          if [ -f pubspec.yaml ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "app/pubspec.yaml 이 아직 없어 검사를 건너뜁니다."
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: subosito/flutter-action@v2
+        if: steps.check.outputs.exists == 'true'
+        with:
+          channel: stable
+          cache: true
+
+      - name: 패키지 설치
+        if: steps.check.outputs.exists == 'true'
+        run: flutter pub get
+
+      - name: 코드 분석 (flutter analyze)
+        if: steps.check.outputs.exists == 'true'
+        run: flutter analyze --no-fatal-infos
+
+      - name: 테스트 (flutter test)
+        if: steps.check.outputs.exists == 'true'
+        run: |
+          if [ -d test ]; then
+            flutter test
+          else
+            echo "test/ 폴더가 없어 테스트를 건너뜁니다."
+          fi
