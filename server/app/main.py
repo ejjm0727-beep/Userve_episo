@@ -1,9 +1,12 @@
 from fastapi import FastAPI
 
-app = FastAPI(title="episo API", version="0.1.0")
+from app.api.router import api_router
 
 
-@app.get("/health")
-def health() -> dict[str, str]:
-    """서버가 살아 있는지 확인하는 엔드포인트."""
-    return {"status": "ok"}
+def create_app() -> FastAPI:
+    app = FastAPI(title="episo API", version="0.1.0")
+    app.include_router(api_router)
+    return app
+
+
+app = create_app()
