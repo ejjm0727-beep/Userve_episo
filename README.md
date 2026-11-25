@@ -32,7 +32,7 @@ ai/         AI 처리 모듈 (음성 분석, 장면 선정, 웹툰 생성)
 |---|---|
 | 앱 | Flutter |
 | 서버 | FastAPI (Python) |
-| 데이터 | PostgreSQL + 객체 스토리지 |
+| 데이터 | MySQL 8 + 객체 스토리지 |
 | 비동기 처리 | Celery + Redis |
 | 놀이 동기화 | WebSocket |
 

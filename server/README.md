@@ -36,6 +36,9 @@ server/
     core/errors.py     오류 형식 {"error": {"code", "message"}}
     mock/seed.py       목업 예시 데이터 (앱 data.dart 와 같은 내용)
     mock/store.py      목업 저장소 + 규칙 (동의, 상태 흐름)
+    db/models.py       DB 테이블 정의 (17개, docs/erd.md 기준)
+    db/session.py      DB 연결 (DATABASE_URL)
+  migrations/          Alembic 테이블 생성·변경 스크립트
   docs/                ERD, API 명세
   tests/               테스트 (test_*.py)
 ```
@@ -44,6 +47,33 @@ server/
 
 ## 환경 변수
 `.env.example`을 복사해 `.env`를 만들고 값을 채웁니다. `.env`는 커밋하지 않습니다.
+
+## DB (MySQL 8)
+
+처음 한 번만 (맥, Homebrew 기준):
+```bash
+brew services start mysql          # MySQL 켜기
+mysql -u root -p                   # 접속 후 아래 SQL 실행
+```
+```sql
+CREATE DATABASE episo CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+CREATE USER 'episo'@'localhost' IDENTIFIED BY '영문숫자비밀번호';
+GRANT ALL PRIVILEGES ON episo.* TO 'episo'@'localhost';
+FLUSH PRIVILEGES;
+```
+`.env` 의 `DATABASE_URL=mysql+pymysql://episo:영문숫자비밀번호@localhost:3306/episo`
+
+테이블 만들기·확인:
+```bash
+alembic upgrade head               # 테이블 17개 + 기본 그림체 3종 생성
+uvicorn app.main:app --reload      # http://127.0.0.1:8000/health/db → {"db":"ok"}
+```
+
+테이블 구조를 바꿀 때: `app/db/models.py` 수정 → `alembic revision --autogenerate -m "설명"` → 생성된 파일 확인 → `alembic upgrade head`.
+모델만 고치고 마이그레이션을 안 만들면 `tests/test_db.py` 가 실패해서 알려 준다.
+
+> MySQL에서 직접 SQL을 쓸 때 `groups`, `rank`, `key` 는 예약어라 백틱으로 감싼다: ``SELECT * FROM `groups`;``
+> 지금 API는 아직 **목업 저장소(메모리)**를 쓴다. MySQL 저장소로 바꾸는 작업은 다음 PR.
 
 ## 지금 단계: 목업 API
 - 명세: [`docs/api.md`](docs/api.md) · 데이터 구조: [`docs/erd.md`](docs/erd.md)
@@ -63,7 +93,7 @@ server/
 3. `GET /v1/groups` → 모임 목록 확인
 
 ## 예정 작업
-1. DB 연결 (PostgreSQL, 1안·검토 중) → `mock/store.py` 와 같은 메서드를 가진 DB 저장소로 교체
+1. `mock/store.py` 와 같은 메서드를 가진 MySQL 저장소를 만들어 교체 (다음 PR)
 2. 녹음·사진 파일 실제 저장 (비공개 저장소, 삭제 경로 포함)
 3. AI 모듈과 데이터 형식 약속 → 분석·장면 후보·웹툰 생성 실제 연결
 4. 로그인 방식 확정 후 인증 교체 ([추후 협의])
