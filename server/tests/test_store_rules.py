@@ -19,9 +19,16 @@ def demo(key: str) -> str:
 MANGWON = seed.demo_id("group:mangwon")
 
 
-@pytest.fixture
-def store():
-    return MockStore()
+@pytest.fixture(params=["mock", "db"])
+def store(request, tmp_path):
+    """같은 규칙 테스트를 메모리 목업과 DB 저장소(sqlite 파일) 모두에 돌린다."""
+    if request.param == "mock":
+        return MockStore()
+    from sqlalchemy import create_engine
+
+    from app.db.store import SqlStore
+    engine = create_engine(f"sqlite:///{tmp_path / 'store.db'}")
+    return SqlStore(engine, secret_key="test-secret", seed_demo=True, create_tables=True)
 
 
 @pytest.fixture
@@ -131,7 +138,7 @@ def test_withdraw_after_upload_deletes_original(store, me):
     view = store.withdraw_consent(demo("minji"), sid)
     assert view["status"] == "discarded"
     assert view["recording"] is None                       # 원본 삭제됨
-    assert store.sessions[sid]["recording"]["deleted_at"]  # 삭제 시각 기록
+    assert store.audit_session(sid)["recording"]["deleted_at"]  # 삭제 시각 기록
     with pytest.raises(ApiError):
         store.analyze(me, sid)
 
@@ -302,7 +309,7 @@ def test_leaving_group_withdraws_consent_and_deletes_original(store, me):
     store.analyze(me, sid)
     store.leave_group(demo("minji"), MANGWON)
 
-    s = store.sessions[sid]
+    s = store.audit_session(sid)
     minji = next(p for p in s["participants"] if p["user_id"] == demo("minji"))
     assert minji["consent_status"] == "withdrawn"
     assert s["recording"]["deleted_at"] and s["status"] == "discarded"

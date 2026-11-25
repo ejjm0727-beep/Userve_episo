@@ -794,3 +794,13 @@ class MockStore:
             if g == gid and m["status"] == "invited":
                 self.respond_group_invite(u, gid, True)
         return self.get_group(uid, gid)
+
+    # ------------------------------------------------------------------ 점검용 (테스트·운영 확인)
+    def audit_session(self, sid: str) -> dict:
+        """권한 확인 없이 세션 내부 상태를 본다. API로는 노출하지 않는다."""
+        s = self.sessions[sid]
+        rec = s["recording"]
+        return {"status": s["status"],
+                "recording": None if rec is None else {"deleted_at": rec["deleted_at"]},
+                "participants": [{"user_id": p["user_id"], "consent_status": p["consent_status"]}
+                                 for p in s["participants"]]}

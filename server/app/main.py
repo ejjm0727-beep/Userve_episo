@@ -12,26 +12,43 @@ from app.core.config import get_settings
 from app.core.errors import ApiError
 from app.mock.store import MockStore
 
+Store = MockStore  # SqlStore 도 같은 메서드를 가진다 (app/db/store.py)
+
 DEV_ENVS = {"local", "test"}
 log = logging.getLogger("episo")
 
 
-async def purge_loop(store: MockStore, interval_sec: int) -> None:
+async def purge_loop(store: Store, interval_sec: int) -> None:
     """보관 기간(기본 7일)이 지난 녹음 원본을 주기적으로 삭제한다.
 
     목업 단계라 서버 안에서 돈다. 작업 큐(1안: Celery)가 붙으면 그쪽 예약 작업으로 옮긴다.
     """
     while True:
-        removed = store.purge_expired_recordings()
+        removed = await asyncio.to_thread(store.purge_expired_recordings)  # DB 작업이 서버를 막지 않게
         if removed:
             log.info("보관 기간이 지난 녹음 원본 %d개 삭제", removed)
         await asyncio.sleep(interval_sec)
 
 
-def create_app(store: MockStore | None = None) -> FastAPI:
+def make_store(settings) -> Store:
+    """설정 STORE 에 따라 저장소를 고른다. mock = 메모리, db = MySQL."""
+    if settings.store == "db":
+        from app.db.session import get_engine
+        from app.db.store import SqlStore
+
+        if settings.app_env not in DEV_ENVS and settings.secret_key == "dev-only-change-me":
+            raise RuntimeError("배포 환경에서는 SECRET_KEY 를 반드시 설정해야 합니다 (.env)")
+        return SqlStore(get_engine(), secret_key=settings.secret_key,
+                        retention_days=settings.recording_retention_days,
+                        seed_demo=settings.app_env in DEV_ENVS)
+    if settings.store != "mock":
+        raise RuntimeError(f"STORE 는 mock 또는 db 여야 합니다: {settings.store!r}")
+    return MockStore(retention_days=settings.recording_retention_days)
+
+
+def create_app(store: Store | None = None) -> FastAPI:
     settings = get_settings()
-    # 지금은 목업 저장소를 쓴다. DB가 붙으면 같은 메서드를 가진 저장소로 바꿔 끼운다.
-    store = store or MockStore(retention_days=settings.recording_retention_days)
+    store = store or make_store(settings)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -42,8 +59,9 @@ def create_app(store: MockStore | None = None) -> FastAPI:
         if task:
             task.cancel()
 
+    where = "MySQL 에 저장됩니다" if settings.store == "db" else "메모리에만 있고 서버를 다시 켜면 처음 상태로 돌아갑니다"
     app = FastAPI(title="episo API", version="0.1.0", lifespan=lifespan,
-                  description="목업 단계: 데이터는 메모리에만 있고 서버를 다시 켜면 처음 상태로 돌아갑니다.")
+                  description=f"저장소: {settings.store} — 데이터는 {where}. 분석·웹툰 생성은 아직 예시 결과입니다.")
     app.state.store = store
 
     @app.exception_handler(ApiError)

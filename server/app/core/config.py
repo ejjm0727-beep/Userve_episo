@@ -14,6 +14,10 @@ class Settings(BaseSettings):
     recording_retention_days: int = 7
     # 보관 기간이 지난 원본을 찾는 주기 (초). 0이면 자동 삭제 작업을 켜지 않는다 (테스트용)
     purge_interval_sec: int = 3600
+    # 저장소: mock = 메모리(서버를 끄면 사라짐), db = MySQL(DATABASE_URL). db 는 먼저 `alembic upgrade head`
+    store: str = "mock"
+    # 로그인 토큰 서명 키. 배포 환경에서는 반드시 긴 무작위 값으로 바꾼다 (.env, 커밋 금지)
+    secret_key: str = "dev-only-change-me"
 
 
 @lru_cache
