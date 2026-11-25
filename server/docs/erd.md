@@ -218,10 +218,11 @@ erDiagram
         int episode_no "모임별 1화, 2화 ..."
         string title
         string style_key FK
-        string status "generating | done | failed"
+        string status "generating | ready | saved | failed"
         string visibility "private(기본) | group | public"
         uuid created_by FK
         datetime created_at
+        datetime saved_at
         datetime deleted_at
     }
     panels {
@@ -263,7 +264,7 @@ erDiagram
 ### 장면·웹툰
 - **scene_candidates**: "장면 고르기" 화면의 카드다. 화면의 `03:18–04:02`가 `start_ms`/`end_ms`, "~라서 추천했어요"가 `rationale`에 해당한다.
 - **comic_styles**: 그림체 정의(데이터). 코드에 박지 않고 행으로 관리해서, 그림체를 추가할 때 코드를 바꾸지 않아도 된다.
-- **episodes**: 모임별 회차다. `episode_no`는 모임 안에서 1화, 2화…로 붙는다. 삭제는 `deleted_at`으로 처리하고, 번호는 다시 쓰지 않는다.
+- **episodes**: 모임별 회차다. 상태는 `generating → ready(저장 전) → saved`이고, 실패하면 `failed`다. `episode_no`는 저장할 때 붙고, 모임 안에서 1화, 2화…로 이어진다. 삭제는 `deleted_at`으로 처리하고, 번호는 다시 쓰지 않는다.
 - **panels**: 4컷 각각이다. "패널 수정" 화면에서 대사와 인물을 바꾸면 `edited_by_user = true`가 된다.
 
 ## 4. 화면 ↔ 테이블
