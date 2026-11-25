@@ -2,3 +2,7 @@ fastapi
 uvicorn[standard]
 pydantic-settings
 python-multipart
+# DB (MySQL 8)
+sqlalchemy>=2.0
+pymysql[rsa]
+alembic
