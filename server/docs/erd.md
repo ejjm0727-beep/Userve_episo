@@ -1,0 +1,292 @@
+# episo 데이터 구조 (ERD) 초안
+
+> 상태: **초안 v0.1** · 작성: 서버(이영현) · 기준: `app/flutter-init` 브랜치의 프론트 화면(2026-11-25)
+> DB는 1안(PostgreSQL) 기준으로 적었지만 특정 DB 기능에 묶이지 않게 설계했다. 확정 아님.
+
+## 1. 설계 원칙 → 테이블 반영
+
+| 프로젝트 원칙 | 반영 위치 |
+|---|---|
+| 참여자 **전원 동의 전에는 녹음 시작 금지** | `session_participants.consent_status`가 전원 `agreed`일 때만 `recording_sessions.status`를 `recording`으로 바꿀 수 있음 (서버 규칙) |
+| 동의 철회·원본 삭제 경로 | `session_participants.withdrawn_at`, `recordings.deleted_at`, `profile_photos.deleted_at` |
+| 감정·취한 정도·심리 상태를 판단하지 않음 | 해당 컬럼을 **두지 않음**. 음량·웃음 등은 `segment_observations`에 **관찰값**으로만 저장 |
+| 모델 해석은 '추정'으로 구분 | `scene_candidates.rationale`(추천 근거)은 모델 추정임을 `source`, `model_version`으로 표시 |
+| AI는 추천만, 선택·수정은 사용자 | 후보(`scene_candidates`)와 결과(`episodes`, `panels`)를 분리, 사용자 수정 여부 `panels.edited_by_user` |
+| 후보에 원본 시간 구간과 근거 | `scene_candidates.start_ms`, `end_ms`, `rationale` |
+| 웹툰·히스토리 기본 비공개 | `episodes.visibility` 기본값 `private` |
+| 프로필 사진은 AI 참고용으로만 | `profile_photos.ai_reference_consented_at`, 철회·삭제 시각 |
+
+## 2. 다이어그램
+
+### 2-1. 한눈에 보기
+
+```mermaid
+flowchart LR
+  subgraph A[계정]
+    users[users<br/>사용자]
+    auth[auth_identities<br/>로그인 수단]
+    photo[profile_photos<br/>프로필 사진·동의]
+  end
+  subgraph B[친구·모임]
+    fr[friendships<br/>친구 요청·수락]
+    nick[friend_nicknames<br/>별명]
+    groups[groups<br/>모임 = 만화책]
+    gm[group_members<br/>초대·참여]
+  end
+  subgraph C[녹음·분석]
+    sess[recording_sessions<br/>대화 기록 1회]
+    sp[session_participants<br/>참여자별 동의]
+    rec[recordings<br/>원본 파일]
+    spk[speakers<br/>화자 A~D ↔ 사람]
+    seg[transcript_segments<br/>발화 구간]
+    obs[segment_observations<br/>관찰된 특징만]
+  end
+  subgraph D[장면·웹툰]
+    cand[scene_candidates<br/>장면 후보·시간·근거]
+    cstyle[comic_styles<br/>그림체 정의]
+    ep[episodes<br/>회차]
+    pan[panels<br/>4컷]
+  end
+  users --> auth
+  users --> photo
+  users --> fr
+  users --> nick
+  users --> gm
+  groups --> gm
+  groups --> sess
+  sess --> sp
+  users --> sp
+  sess --> rec
+  sess --> spk
+  sess --> seg
+  seg --> obs
+  sess --> cand
+  groups --> ep
+  cand -. 사용자가 선택 .-> ep
+  cstyle --> ep
+  ep --> pan
+```
+
+### 2-2. 컬럼까지 보기
+
+```mermaid
+erDiagram
+    users ||--o{ auth_identities : "로그인 수단"
+    users ||--o{ profile_photos : "프로필 사진"
+    users ||--o{ friendships : "요청 보냄"
+    users ||--o{ friendships : "요청 받음"
+    users ||--o{ friend_nicknames : "별명 지정"
+    users ||--o{ group_members : "참여"
+    groups ||--o{ group_members : "멤버"
+    groups ||--o{ recording_sessions : "대화 기록"
+    groups ||--o{ episodes : "회차"
+    recording_sessions ||--o{ session_participants : "참여자·동의"
+    users ||--o{ session_participants : ""
+    recording_sessions ||--o| recordings : "원본 파일"
+    recording_sessions ||--o{ speakers : "화자 A~D"
+    users |o--o{ speakers : "사용자가 연결"
+    recording_sessions ||--o{ transcript_segments : "발화 구간"
+    transcript_segments ||--o{ segment_observations : "관찰된 특징"
+    recording_sessions ||--o{ scene_candidates : "장면 후보"
+    scene_candidates |o--o| episodes : "선택된 장면"
+    comic_styles ||--o{ episodes : "그림체"
+    episodes ||--|{ panels : "4컷"
+    users |o--o{ panels : "말하는 사람"
+
+    users {
+        uuid id PK
+        string display_name "이름 또는 닉네임 (최대 12자)"
+        string handle UK "@soyeon.zip"
+        bool notifications_enabled
+        datetime created_at
+        datetime deleted_at "탈퇴"
+    }
+    auth_identities {
+        uuid id PK
+        uuid user_id FK
+        string provider "device | kakao | google | apple (미정)"
+        string provider_subject
+        datetime created_at
+    }
+    profile_photos {
+        uuid id PK
+        uuid user_id FK
+        string storage_key "비공개 저장소 경로"
+        datetime ai_reference_consented_at
+        datetime withdrawn_at
+        datetime deleted_at
+    }
+    friendships {
+        uuid id PK
+        uuid requester_id FK
+        uuid addressee_id FK
+        string status "pending | accepted | declined | removed"
+        datetime created_at
+        datetime responded_at
+    }
+    friend_nicknames {
+        uuid owner_id PK
+        uuid friend_id PK
+        string nickname
+    }
+    groups {
+        uuid id PK
+        string name "망원동 삼총사"
+        string headline_1
+        string headline_2
+        int cover_index
+        uuid created_by FK
+        datetime created_at
+    }
+    group_members {
+        uuid group_id PK
+        uuid user_id PK
+        string role "owner | member"
+        string status "invited | joined | declined | left"
+        datetime invited_at
+        datetime joined_at
+    }
+    recording_sessions {
+        uuid id PK
+        uuid group_id FK
+        uuid created_by FK
+        int duration_limit_sec
+        string status "waiting_consent | ready | recording | uploaded | analyzing | analyzed | failed | discarded"
+        datetime started_at
+        datetime ended_at
+    }
+    session_participants {
+        uuid session_id PK
+        uuid user_id PK
+        string consent_status "pending | agreed | declined | withdrawn"
+        datetime consented_at
+        datetime withdrawn_at
+    }
+    recordings {
+        uuid id PK
+        uuid session_id FK
+        string storage_key
+        int duration_ms
+        datetime uploaded_at
+        datetime deleted_at "원본 삭제"
+    }
+    speakers {
+        uuid id PK
+        uuid session_id FK
+        string label "A | B | C | D"
+        uuid user_id FK "사용자가 지정, 비어 있을 수 있음"
+        string sample_text "목소리 연결 화면의 예시 대사"
+    }
+    transcript_segments {
+        uuid id PK
+        uuid session_id FK
+        string speaker_label
+        int start_ms
+        int end_ms
+        string text
+    }
+    segment_observations {
+        uuid id PK
+        uuid segment_id FK
+        string feature "volume | laughter | overlap ..."
+        float value
+    }
+    scene_candidates {
+        uuid id PK
+        uuid session_id FK
+        int rank
+        int start_ms
+        int end_ms
+        string title
+        string quote
+        string rationale "추천 근거 (모델 추정)"
+        string source "ai"
+        string model_version
+    }
+    comic_styles {
+        string key PK "retro-anime | kitsch-doodle | 3d-anime"
+        string name
+        string description
+        string image
+        bool active
+    }
+    episodes {
+        uuid id PK
+        uuid group_id FK
+        uuid session_id FK
+        uuid scene_candidate_id FK
+        int episode_no "모임별 1화, 2화 ..."
+        string title
+        string style_key FK
+        string status "generating | done | failed"
+        string visibility "private(기본) | group | public"
+        uuid created_by FK
+        datetime created_at
+        datetime deleted_at
+    }
+    panels {
+        uuid id PK
+        uuid episode_id FK
+        int panel_order "1~4"
+        uuid speaker_user_id FK "말하는 사람"
+        string dialogue "말풍선 대사"
+        string scene_desc
+        string image_key
+        bool edited_by_user
+    }
+```
+
+## 3. 테이블 설명
+
+### 계정
+- **users**: 프로필 만들기 화면(사진, 이름)과 설정 화면(알림, 이름 변경)에 대응한다. `handle`은 친구 검색에 쓴다(`@soyeon.zip`).
+- **auth_identities**: 로그인 방식이 아직 정해지지 않아서 분리했다. 처음에는 `provider = device`(기기 기반 익명 계정)로 쓰고, 나중에 카카오 같은 수단을 **같은 사용자에 추가로 연결**할 수 있다. **[추후 협의]**
+- **profile_photos**: 얼굴 사진이라 따로 관리한다. 사진 사용 동의 시각, 철회 시각, 삭제 시각을 남긴다.
+
+### 친구·모임
+- **friendships**: 친구 요청과 수락. 한 쌍당 한 줄만 둔다.
+- **friend_nicknames**: 내가 친구에게 붙인 별명. 상대에게는 보이지 않는다.
+- **groups**: 모임이자 "우리의 만화책" 표지. `headline_1`과 `headline_2`는 표지의 두 줄 문구(예: "비만 오면 / 더 신나는 사람들")다.
+- **group_members**: 초대와 수락 상태를 함께 둔다.
+
+### 녹음·분석
+- **recording_sessions**: "새로운 대화 기록하기" 1회. 상태는 이 순서로 흐른다.
+  `waiting_consent → ready → recording → uploaded → analyzing → analyzed`
+  - 실패하면 `failed`, 다시 녹음하거나 폐기하면 `discarded`가 된다.
+  - **`ready`는 참여자 전원이 `agreed`일 때만** 될 수 있다.
+- **session_participants**: 참여자별 동의 상태. 누구 하나라도 철회하면 세션을 멈추고 원본 처리 규칙을 적용한다. 세부 규칙은 API 명세에서 정한다.
+- **recordings**: 원본 음성 파일의 위치만 저장한다. 파일 자체는 비공개 저장소에 둔다. 삭제하면 파일을 지우고 `deleted_at`을 남긴다.
+- **speakers**: AI가 나눈 화자 A~D를 사용자가 실제 사람과 연결한다(목소리 연결 화면).
+- **transcript_segments**: 누가 언제 무슨 말을 했는지. 장면 후보의 시간 구간이 이 구간들을 가리킨다.
+- **segment_observations**: 음량, 웃음, 말 겹침처럼 **관찰된 특징만** 저장한다. 감정, 취기, 심리 상태 같은 판단 값은 저장하지 않는다.
+
+### 장면·웹툰
+- **scene_candidates**: "장면 고르기" 화면의 카드다. 화면의 `03:18–04:02`가 `start_ms`/`end_ms`, "~라서 추천했어요"가 `rationale`에 해당한다.
+- **comic_styles**: 그림체 정의(데이터). 코드에 박지 않고 행으로 관리해서, 그림체를 추가할 때 코드를 바꾸지 않아도 된다.
+- **episodes**: 모임별 회차다. `episode_no`는 모임 안에서 1화, 2화…로 붙는다. 삭제는 `deleted_at`으로 처리하고, 번호는 다시 쓰지 않는다.
+- **panels**: 4컷 각각이다. "패널 수정" 화면에서 대사와 인물을 바꾸면 `edited_by_user = true`가 된다.
+
+## 4. 화면 ↔ 테이블
+
+| 화면 | 주로 쓰는 테이블 |
+|---|---|
+| 프로필 만들기 · 설정 | users, profile_photos, auth_identities |
+| 친구 | users, friendships, friend_nicknames |
+| 홈 · 모임 목록 · 새 모임 · 모임 | groups, group_members, recording_sessions, episodes |
+| 참여자 선택 · 녹음 동의 · 녹음 시간 | recording_sessions, session_participants |
+| 녹음 · 녹음 확인 | recording_sessions, recordings |
+| 분석 중 · 목소리 연결 | transcript_segments, speakers |
+| 장면 고르기 | scene_candidates |
+| 그림체 고르기 | comic_styles |
+| 생성 중 · 완성된 웹툰 · 패널 수정 · 저장 완료 | episodes, panels |
+| 아카이브 · 차례 · 웹툰 보기(삭제) | groups, episodes, panels |
+
+## 5. 아직 정하지 않은 것 [추후 협의]
+
+1. **로그인 방식**: A안(기기 기반 익명 계정), B안(소셜 로그인), C안(이메일·비밀번호) 중 택. 어떤 안이든 `auth_identities`에 행만 추가하면 된다.
+2. **회차 공개 범위**: 저장 완료 화면에 "모임 모두의 보관함에 자동 공유"라고 되어 있다. 모임 멤버에게 자동 공유할지, 기본 `private`에서 사용자가 켤 때만 공유할지 정해야 한다.
+3. **동의 철회 시 처리**: 녹음 중에 철회하면 즉시 중단할지, 이미 만든 회차는 어떻게 할지.
+4. **원본 보관 기간**: 분석이 끝나면 녹음 원본을 자동 삭제할지, 며칠 보관할지.
+5. **화자 수 상한**: 지금 화면은 화자를 A~D(최대 4명)로 둔다. 참여자가 더 많을 때 어떻게 할지.
+6. **알림(푸시)**: 동의 요청과 초대 알림에 쓸 수단. 정해지면 기기 토큰 테이블을 추가한다.
+7. **놀이 · 정산 · 막차**: 이번 범위에 넣을지. 넣으면 별도 테이블 묶음을 추가한다. 정산 계좌번호는 정산 종료 후 삭제하는 구조로 만든다.
