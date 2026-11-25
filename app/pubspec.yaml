@@ -1,0 +1,36 @@
+name: episo
+description: EPISO - 대화를 네 컷 웹툰으로 (Figma Make UI의 Flutter 포팅)
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_svg: ^2.0.10+1
+  google_fonts: ^6.2.1
+  image_picker: ^1.1.2
+  shared_preferences: ^2.2.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true
+  fonts:
+    - family: TmoneyRound
+      fonts:
+        - asset: assets/fonts/TmoneyRoundWindRegular.ttf
+          weight: 400
+        - asset: assets/fonts/TmoneyRoundWindExtraBold.ttf
+          weight: 800
+  assets:
+    - assets/images/
+    - assets/images/analysis-loading/
+    - assets/images/archive-covers/
+    - assets/images/generation-loading/
+    - assets/images/styles/
