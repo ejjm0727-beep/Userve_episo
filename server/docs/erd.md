@@ -1,6 +1,6 @@
 # episo 데이터 구조 (ERD) 초안
 
-> 상태: **초안 v0.1** · 작성: 서버(이영현) · 기준: `app/flutter-init` 브랜치의 프론트 화면(2026-11-25)
+> 상태: **초안 v0.2** (2026-11-25 MVP 결정 반영) · 작성: 서버(이영현) · 기준: `app/flutter-init` 브랜치의 프론트 화면(2026-11-25)
 > DB는 1안(PostgreSQL) 기준으로 적었지만 특정 DB 기능에 묶이지 않게 설계했다. 확정 아님.
 
 ## 1. 설계 원칙 → 테이블 반영
@@ -8,12 +8,13 @@
 | 프로젝트 원칙 | 반영 위치 |
 |---|---|
 | 참여자 **전원 동의 전에는 녹음 시작 금지** | `session_participants.consent_status`가 전원 `agreed`일 때만 `recording_sessions.status`를 `recording`으로 바꿀 수 있음 (서버 규칙) |
-| 동의 철회·원본 삭제 경로 | `session_participants.withdrawn_at`, `recordings.deleted_at`, `profile_photos.deleted_at` |
+| 동의 철회·원본 삭제 경로 | `session_participants.withdrawn_at`, `recordings.deleted_at`, `profile_photos.deleted_at`. MVP: **모임 탈퇴 = 동의 철회**, 녹음 중에는 철회 불가 |
+| 녹음 원본 최소 보관 | `recordings.delete_after` = 분석 완료 + 7일. 지나면 자동 삭제 |
 | 감정·취한 정도·심리 상태를 판단하지 않음 | 해당 컬럼을 **두지 않음**. 음량·웃음 등은 `segment_observations`에 **관찰값**으로만 저장 |
 | 모델 해석은 '추정'으로 구분 | `scene_candidates.rationale`(추천 근거)은 모델 추정임을 `source`, `model_version`으로 표시 |
 | AI는 추천만, 선택·수정은 사용자 | 후보(`scene_candidates`)와 결과(`episodes`, `panels`)를 분리, 사용자 수정 여부 `panels.edited_by_user` |
 | 후보에 원본 시간 구간과 근거 | `scene_candidates.start_ms`, `end_ms`, `rationale` |
-| 웹툰·히스토리 기본 비공개 | `episodes.visibility` 기본값 `private` |
+| 웹툰 공개 범위 | `episodes.visibility` 기본값 `group` (모임 멤버 자동 공유, MVP 결정). 모임 밖 공개는 사용자가 켤 때만 → **CLAUDE.md 문구 수정 필요** |
 | 프로필 사진은 AI 참고용으로만 | `profile_photos.ai_reference_consented_at`, 철회·삭제 시각 |
 
 ## 2. 다이어그램
@@ -168,6 +169,7 @@ erDiagram
         string storage_key
         int duration_ms
         datetime uploaded_at
+        datetime delete_after "분석 완료 + 7일"
         datetime deleted_at "원본 삭제"
     }
     speakers {
@@ -219,7 +221,7 @@ erDiagram
         string title
         string style_key FK
         string status "generating | ready | saved | failed"
-        string visibility "private(기본) | group | public"
+        string visibility "group(기본) | private | public"
         uuid created_by FK
         datetime created_at
         datetime saved_at
@@ -255,8 +257,8 @@ erDiagram
   `waiting_consent → ready → recording → uploaded → analyzing → analyzed`
   - 실패하면 `failed`, 다시 녹음하거나 폐기하면 `discarded`가 된다.
   - **`ready`는 참여자 전원이 `agreed`일 때만** 될 수 있다.
-- **session_participants**: 참여자별 동의 상태. 누구 하나라도 철회하면 세션을 멈추고 원본 처리 규칙을 적용한다. 세부 규칙은 API 명세에서 정한다.
-- **recordings**: 원본 음성 파일의 위치만 저장한다. 파일 자체는 비공개 저장소에 둔다. 삭제하면 파일을 지우고 `deleted_at`을 남긴다.
+- **session_participants**: 참여자별 동의 상태. 녹음 중에는 철회할 수 없다. 모임을 탈퇴하면 그 모임에서 참여한 세션의 동의가 `withdrawn`이 되고, 원본을 지우고, 저장 전 세션은 폐기한다.
+- **recordings**: 원본 음성 파일의 위치만 저장한다. 파일 자체는 비공개 저장소에 둔다. 분석이 끝나면 `delete_after`(7일 뒤)를 적고, 그 시각이 지나면 주기 작업이 파일을 지우고 `deleted_at`을 남긴다. 원본이 지워져도 장면 후보·회차는 남는다.
 - **speakers**: AI가 나눈 화자 A~D를 사용자가 실제 사람과 연결한다(목소리 연결 화면).
 - **transcript_segments**: 누가 언제 무슨 말을 했는지. 장면 후보의 시간 구간이 이 구간들을 가리킨다.
 - **segment_observations**: 음량, 웃음, 말 겹침처럼 **관찰된 특징만** 저장한다. 감정, 취기, 심리 상태 같은 판단 값은 저장하지 않는다.
@@ -282,12 +284,22 @@ erDiagram
 | 생성 중 · 완성된 웹툰 · 패널 수정 · 저장 완료 | episodes, panels |
 | 아카이브 · 차례 · 웹툰 보기(삭제) | groups, episodes, panels |
 
-## 5. 아직 정하지 않은 것 [추후 협의]
+## 5. 결정 사항 (2026-11-25)
 
-1. **로그인 방식**: A안(기기 기반 익명 계정), B안(소셜 로그인), C안(이메일·비밀번호) 중 택. 어떤 안이든 `auth_identities`에 행만 추가하면 된다.
-2. **회차 공개 범위**: 저장 완료 화면에 "모임 모두의 보관함에 자동 공유"라고 되어 있다. 모임 멤버에게 자동 공유할지, 기본 `private`에서 사용자가 켤 때만 공유할지 정해야 한다.
-3. **동의 철회 시 처리**: 녹음 중에 철회하면 즉시 중단할지, 이미 만든 회차는 어떻게 할지.
-4. **원본 보관 기간**: 분석이 끝나면 녹음 원본을 자동 삭제할지, 며칠 보관할지.
-5. **화자 수 상한**: 지금 화면은 화자를 A~D(최대 4명)로 둔다. 참여자가 더 많을 때 어떻게 할지.
-6. **알림(푸시)**: 동의 요청과 초대 알림에 쓸 수단. 정해지면 기기 토큰 테이블을 추가한다.
-7. **놀이 · 정산 · 막차**: 이번 범위에 넣을지. 넣으면 별도 테이블 묶음을 추가한다. 정산 계좌번호는 정산 종료 후 삭제하는 구조로 만든다.
+**MVP 범위 = 지금 앱에 있는 화면으로 할 수 있는 기능만.** 새 화면이 필요한 것은 MVP 이후로 미룬다.
+
+| 항목 | 결정 | MVP에서 | MVP 이후 |
+|---|---|---|---|
+| 로그인 | 이메일·비밀번호 | 화면이 없어 **기기 계정(`provider = device`)**으로 운영 | `provider = password` 행 추가 (비밀번호는 해시로만 저장) |
+| 회차 공개 범위 | 모임 멤버에게 자동 공유 | `visibility` 기본값 `group` | 모임 밖 공개는 사용자가 켤 때만 |
+| 동의 철회 | 녹음 중 불가, 모임 탈퇴 = 철회 | 반영 (탈퇴 API. 화면의 탈퇴 버튼은 아직 없음) | 탈퇴 버튼·안내 문구 |
+| 원본 보관 | 분석 후 7일 안에 자동 삭제 | 반영 (`delete_after`) | 작업 큐(1안 Celery) 예약 작업으로 이전 |
+| 화자 수 | 최대 4명 | 반영 | — |
+| 동의·알림 | 회원가입 때 동의, 초대 링크로 앱 설치·방 참여 | 지금 화면(녹음 동의) + 데모 버튼 유지 | 가입 동의 기록, 초대 링크 테이블 추가, 세션별 동의 요청 제거 |
+| 놀이·정산·막차 | 프로토타입 이후 | 없음 | 별도 테이블 묶음 (정산 계좌번호는 정산 종료 후 삭제) |
+
+### 아직 정하지 않은 것 [추후 협의]
+1. 모임 탈퇴 시 이미 저장된 회차 처리 (그대로 / 탈퇴한 사람 이름 가리기)
+2. 비밀번호 찾기 포함 여부 (넣으면 이메일 발송 서비스 필요)
+3. 앱 배포 방식 (스토어 / TestFlight·APK) → 초대 링크 설정이 달라짐
+4. CLAUDE.md 원칙 문구 수정 (공유 범위, 동의 시점)

@@ -52,6 +52,7 @@ server/
 - 처음 `POST /v1/auth/device` 로 계정을 만들면 앱 예시 화면과 같은 친구·모임·회차가 붙어 있습니다.
 - 업로드한 녹음·사진은 **내용을 저장하지 않고** 크기·형식만 확인합니다.
 - 분석·웹툰 생성은 실제 AI 대신 예시 결과를 바로 돌려줍니다.
+- MVP 결정 반영: 회차는 모임 멤버에게 자동 공유, 녹음 원본은 분석 후 7일 안에 자동 삭제(`RECORDING_RETENTION_DAYS`), 녹음 중 철회·모임 탈퇴 불가, 모임 탈퇴 = 동의 철회, 화자 최대 4명.
 - `APP_ENV=local` 일 때만 데모용 API가 열립니다:
   - `POST /v1/dev/sessions/{id}/simulate-consents` 다른 참여자 동의 시뮬레이션 (앱의 "동의 받기" 데모 버튼 대용)
   - `POST /v1/dev/groups/{id}/simulate-invite-accepts` 모임 초대 수락 시뮬레이션

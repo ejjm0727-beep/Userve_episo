@@ -1,3 +1,7 @@
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -9,14 +13,38 @@ from app.core.errors import ApiError
 from app.mock.store import MockStore
 
 DEV_ENVS = {"local", "test"}
+log = logging.getLogger("episo")
+
+
+async def purge_loop(store: MockStore, interval_sec: int) -> None:
+    """보관 기간(기본 7일)이 지난 녹음 원본을 주기적으로 삭제한다.
+
+    목업 단계라 서버 안에서 돈다. 작업 큐(1안: Celery)가 붙으면 그쪽 예약 작업으로 옮긴다.
+    """
+    while True:
+        removed = store.purge_expired_recordings()
+        if removed:
+            log.info("보관 기간이 지난 녹음 원본 %d개 삭제", removed)
+        await asyncio.sleep(interval_sec)
 
 
 def create_app(store: MockStore | None = None) -> FastAPI:
     settings = get_settings()
-    app = FastAPI(title="episo API", version="0.1.0",
-                  description="목업 단계: 데이터는 메모리에만 있고 서버를 다시 켜면 처음 상태로 돌아갑니다.")
     # 지금은 목업 저장소를 쓴다. DB가 붙으면 같은 메서드를 가진 저장소로 바꿔 끼운다.
-    app.state.store = store or MockStore()
+    store = store or MockStore(retention_days=settings.recording_retention_days)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        task = None
+        if settings.purge_interval_sec > 0:
+            task = asyncio.create_task(purge_loop(store, settings.purge_interval_sec))
+        yield
+        if task:
+            task.cancel()
+
+    app = FastAPI(title="episo API", version="0.1.0", lifespan=lifespan,
+                  description="목업 단계: 데이터는 메모리에만 있고 서버를 다시 켜면 처음 상태로 돌아갑니다.")
+    app.state.store = store
 
     @app.exception_handler(ApiError)
     async def api_error_handler(_: Request, exc: ApiError):

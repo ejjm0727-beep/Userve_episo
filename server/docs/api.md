@@ -1,6 +1,6 @@
 # episo API 명세 초안
 
-> 상태: **초안 v0.1** · 작성: 서버(이영현) · 기준: `app/flutter-init` 화면 흐름 + [ERD 초안](./erd.md)
+> 상태: **초안 v0.2** (2026-11-25 MVP 결정 반영) · 작성: 서버(이영현) · 기준: `app/flutter-init` 화면 흐름 + [ERD 초안](./erd.md)
 > 확정 전 문서다. 프론트(민용·정호)와 맞추면서 고친다. `[추후 협의]` 표시는 팀이 정할 항목이다.
 
 ## 0. 공통 규칙
@@ -33,7 +33,7 @@
 ---
 
 ## 1. 계정 · 프로필
-> 로그인은 **A안(기기 기반 익명 계정)** 기준이다. B안(소셜 로그인)으로 바뀌면 `POST /v1/auth/{provider}`가 추가되고 나머지 API는 그대로 쓴다. [추후 협의]
+> 결정: 로그인은 **이메일·비밀번호**. 다만 MVP는 지금 화면(프로필 만들기)으로 하므로 **기기 계정**으로 운영한다. MVP 이후 `POST /v1/auth/signup`, `POST /v1/auth/login`이 추가되고 나머지 API는 그대로 쓴다.
 
 | 메서드 | 경로 | 화면 | 설명 |
 |---|---|---|---|
@@ -100,7 +100,7 @@ GET /v1/friends →
 | POST | `/v1/groups/{id}/invites` | 모임 | 멤버 추가 초대 `{ "user_ids": [...] }` |
 | GET | `/v1/group-invites` | 초대 받기 (추가 예정) | 받은 모임 초대 |
 | POST | `/v1/group-invites/{group_id}/accept` · `/decline` | 초대 받기 | 수락·거절 |
-| DELETE | `/v1/groups/{id}/members/me` | 모임 | 모임 나가기 |
+| DELETE | `/v1/groups/{id}/members/me` | 모임 (탈퇴 버튼 추가 예정) | 모임 탈퇴 = 녹음 동의 철회. 녹음 중이면 409 |
 
 ```json
 GET /v1/groups →
@@ -138,8 +138,11 @@ uploaded ──analyze──▶ analyzing ──▶ analyzed   (실패 시 faile
 **서버가 반드시 지키는 규칙**
 1. 참여자 **전원**의 `consent_status`가 `agreed`가 아니면 `start`와 녹음 업로드를 **409 `CONSENT_INCOMPLETE`**로 거절한다.
 2. 동의는 **본인만** 할 수 있다. 세션을 만든 사람이 다른 사람의 동의를 대신 처리할 수 없다.
-3. 누구든 **철회**하면, 녹음 전이면 세션을 `discarded`로 바꾸고, 업로드 후면 원본을 삭제한다. 이미 만든 회차의 처리는 [추후 협의].
-4. 감정·취한 정도·심리 상태를 판단하는 값은 **어떤 API도 돌려주지 않는다**.
+3. **녹음 중에는 철회할 수 없다** (409). 녹음 전·후에 철회하면 세션을 `discarded`로 바꾸고 원본이 있으면 삭제한다.
+   - **모임 탈퇴 = 동의 철회**: 탈퇴하면 그 모임에서 참여한 세션을 모두 철회 처리하고 원본을 삭제한다. 녹음 중에는 탈퇴할 수 없다 (409).
+   - 이미 저장된 회차의 처리는 [추후 협의].
+4. 녹음 원본은 **분석이 끝난 뒤 7일 안에 자동 삭제**한다. 세션 응답의 `recording.delete_after`에 삭제 예정 시각이 있다. 원본이 지워져도 장면 후보·회차 만들기는 계속할 수 있고, 화자 음성 샘플만 들을 수 없다.
+5. 감정·취한 정도·심리 상태를 판단하는 값은 **어떤 API도 돌려주지 않는다**.
 
 | 메서드 | 경로 | 화면 | 설명 |
 |---|---|---|---|
@@ -147,7 +150,7 @@ uploaded ──analyze──▶ analyzing ──▶ analyzed   (실패 시 faile
 | GET | `/v1/sessions/{id}` | 녹음 동의 | 참여자별 동의 상태 (앱이 주기적으로 조회) |
 | GET | `/v1/me/consent-requests` | 동의 요청 받기 (추가 예정) | 내가 응답해야 할 동의 요청 |
 | POST | `/v1/sessions/{id}/consent` | 동의 요청 받기 | 본인 동의·거절 `{ "agree": true }` |
-| POST | `/v1/sessions/{id}/consent/withdraw` | 녹음 확인 등 (추가 예정) | 본인 동의 철회 |
+| POST | `/v1/sessions/{id}/consent/withdraw` | 녹음 확인 등 (추가 예정) | 본인 동의 철회 (녹음 중 불가) |
 | PATCH | `/v1/sessions/{id}` | 녹음 시간 | `{ "duration_limit_sec": 300 }` |
 | POST | `/v1/sessions/{id}/start` | 녹음 | 녹음 시작 기록. 전원 동의가 아니면 409 |
 | PUT | `/v1/sessions/{id}/recording` | 녹음 마치기 | 녹음 파일 업로드 (multipart `file`) → `uploaded` |
@@ -210,7 +213,7 @@ GET /v1/sessions/{id}/candidates →
 | POST | `/v1/episodes/{id}/retry` | AI 오류 화면 | 생성 재시도 |
 | PATCH | `/v1/episodes/{id}/panels/{order}` | 패널 수정 | `{ "dialogue", "speaker_user_id" }` (order = 1~4) |
 | POST | `/v1/episodes/{id}/save` | 완성된 웹툰 → 저장 완료 | 확정 저장. 이때 모임 회차 번호가 붙는다 |
-| PATCH | `/v1/episodes/{id}` | (추가 예정) | 제목, 공개 범위 `visibility` 변경 [추후 협의] |
+| PATCH | `/v1/episodes/{id}` | (추가 예정) | 제목, 공개 범위 `visibility` 변경 (기본 `group`) |
 | DELETE | `/v1/episodes/{id}` | 웹툰 보기 🗑 | 회차 삭제 (번호는 재사용 안 함) |
 
 회차 상태: `generating → ready(생성 완료, 저장 전) → saved` · 실패 시 `failed`
@@ -219,7 +222,7 @@ GET /v1/sessions/{id}/candidates →
 GET /v1/episodes/{id} →
 { "id": "…", "group_id": "…", "status": "ready", "episode_no": null,
   "title": "비 오는 날의 우산 작전", "style_key": "retro-anime",
-  "visibility": "private", "created_at": "…",
+  "visibility": "group", "created_at": "…",
   "panels": [
     { "order": 1, "speaker_user_id": "…", "speaker_name": "민지",
       "dialogue": "비 온다! 우산 있는 사람?", "image_url": "…", "edited_by_user": false },
@@ -278,10 +281,15 @@ GET /v1/groups/{id}/episodes →
 4. DB 연결 (1안 PostgreSQL)
 5. AI 모듈 연결 (도헌) → 분석·장면 후보·웹툰 생성을 실제 결과로 교체
 
-## 10. [추후 협의] 목록
-- 로그인 방식 (A/B/C안)
-- 실시간 알림: 주기 조회로 충분한지, 푸시·WebSocket이 필요한지
-- 동의 철회 시 이미 만든 회차 처리, 원본 보관 기간
-- 회차 공개 범위 (모임 자동 공유 여부)
+## 10. MVP 범위와 남은 결정
+
+**MVP = 지금 앱 화면으로 할 수 있는 기능** (결정 내용은 ERD 문서 §5 참고)
+- 포함: 프로필(기기 계정), 친구, 모임, 녹음 동의·녹음, 분석·목소리 연결, 장면 후보, 4컷 생성·수정, 저장·아카이브
+- 서버만 반영: 모임 멤버 자동 공유, 원본 7일 자동 삭제, 녹음 중 철회 불가, 모임 탈퇴 = 철회, 화자 4명
+- MVP 이후: 이메일·비밀번호 가입, 가입 시 동의, 초대 링크(앱 설치·방 참여), 놀이·정산·막차
+
+**[추후 협의]**
+- 모임 탈퇴 시 이미 저장된 회차 처리
+- 비밀번호 찾기 포함 여부
+- 실시간 알림: 주기 조회로 충분한지 (MVP는 주기 조회)
 - 업로드 용량·녹음 최대 길이, 음성 파일 형식 (프론트 녹음 패키지와 함께 결정)
-- 화자 4명 상한

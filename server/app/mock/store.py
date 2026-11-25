@@ -5,6 +5,8 @@
 - DB가 붙으면 같은 메서드 이름으로 DB 버전을 만들어 바꿔 끼운다.
 - 업로드된 파일(녹음, 사진)의 **내용은 저장하지 않는다.** 크기·형식 같은 정보만 남긴다.
 - 감정·취한 정도·심리 상태를 판단하는 값은 만들지도, 돌려주지도 않는다.
+- MVP 결정(2026-11-25): 회차는 모임 멤버에게 자동 공유, 녹음 원본은 분석 후 7일 안에 자동 삭제,
+  녹음 중에는 철회 불가, 모임 탈퇴 = 동의 철회, 화자 최대 4명.
 """
 
 from __future__ import annotations
@@ -13,21 +15,31 @@ import io
 import secrets
 import uuid
 import wave
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from app.core import errors
 from app.mock import seed
 
 SPEAKER_LABELS = ["A", "B", "C", "D"]
 VISIBILITIES = {"private", "group", "public"}
+DEFAULT_VISIBILITY = "group"   # 모임 멤버에게 자동 공유 (MVP 결정)
+RECORDING_RETENTION_DAYS = 7  # 분석이 끝난 뒤 녹음 원본 보관 기간
 MAX_NAME = 12
 MAX_GROUP_NAME = 20
 MAX_DIALOGUE = 100
 MIN_DURATION_SEC, MAX_DURATION_SEC = 30, 3600
 
 
+def iso(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_iso(s: str) -> datetime:
+    return datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+
 def now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return iso(datetime.now(timezone.utc))
 
 
 def new_id() -> str:
@@ -35,7 +47,8 @@ def new_id() -> str:
 
 
 class MockStore:
-    def __init__(self) -> None:
+    def __init__(self, retention_days: int = RECORDING_RETENTION_DAYS) -> None:
+        self.retention_days = retention_days
         self.users: dict[str, dict] = {}
         self.devices: dict[str, str] = {}          # device_id → user_id
         self.tokens: dict[str, str] = {}           # access_token → user_id
@@ -84,7 +97,7 @@ class MockStore:
         self.episodes[eid] = {
             "id": eid, "group_id": gid, "session_id": None, "scene_candidate_id": None,
             "episode_no": no, "title": title, "style_key": "retro-anime", "status": "saved",
-            "visibility": "private", "created_by": uid,
+            "visibility": DEFAULT_VISIBILITY, "created_by": uid,
             "created_at": f"{date}T11:00:00Z", "saved_at": f"{date}T11:00:00Z", "deleted_at": None,
             "panels": self._make_panels(label_to_user),
         }
@@ -400,7 +413,23 @@ class MockStore:
         return {"group_id": gid, "status": m["status"]}
 
     def leave_group(self, uid: str, gid: str) -> None:
+        """모임 탈퇴 = 녹음 동의 철회 (MVP 결정).
+
+        - 이 모임에서 녹음 중인 세션에 참여하고 있으면 탈퇴할 수 없다.
+        - 참여했던 세션은 동의를 철회 처리하고, 남아 있는 녹음 원본을 삭제한다.
+        - 아직 회차로 저장되지 않은 세션은 폐기한다. 이미 저장된 회차의 처리는 [추후 협의].
+        """
         self._require_member(gid, uid)
+        mine = [s for s in self.sessions.values()
+                if s["group_id"] == gid and any(p["user_id"] == uid for p in s["participants"])]
+        if any(s["status"] == "recording" for s in mine):
+            raise errors.conflict("녹음 중에는 모임을 나갈 수 없어요. 녹음이 끝난 뒤 다시 시도해 주세요.")
+        for s in mine:
+            p = next(p for p in s["participants"] if p["user_id"] == uid)
+            if p["consent_status"] == "agreed":
+                p["consent_status"], p["withdrawn_at"] = "withdrawn", now()
+            if s["status"] != "discarded":
+                self._discard(s)
         self.members[(gid, uid)]["status"] = "left"
 
     # ------------------------------------------------------------------ 4. 녹음 세션 · 동의
@@ -425,7 +454,9 @@ class MockStore:
                 {"user_id": p["user_id"], "display_name": self._name_for(uid, p["user_id"]),
                  "consent_status": p["consent_status"]} for p in s["participants"]],
             "all_agreed": self._all_agreed(s),
-            "recording": None if not rec or rec["deleted_at"] else {"duration_ms": rec["duration_ms"], "uploaded_at": rec["uploaded_at"]},
+            "recording": None if not rec or rec["deleted_at"] else {
+                "duration_ms": rec["duration_ms"], "uploaded_at": rec["uploaded_at"],
+                "delete_after": rec.get("delete_after")},
             "started_at": s["started_at"], "ended_at": s["ended_at"],
         }
 
@@ -486,8 +517,10 @@ class MockStore:
         return self._session_view(uid, s)
 
     def withdraw_consent(self, uid: str, sid: str) -> dict:
-        """언제든 철회 가능. 세션을 폐기하고 녹음 원본이 있으면 삭제한다."""
+        """녹음 중에는 철회할 수 없다 (MVP 결정). 철회하면 세션을 폐기하고 녹음 원본이 있으면 삭제한다."""
         s = self._session(uid, sid)
+        if s["status"] == "recording":
+            raise errors.conflict("녹음 중에는 동의를 철회할 수 없어요. 녹음이 끝난 뒤 원본 삭제를 요청할 수 있어요.")
         me = next(p for p in s["participants"] if p["user_id"] == uid)
         if me["consent_status"] != "agreed":
             raise errors.conflict("동의한 상태에서만 철회할 수 있어요.")
@@ -563,7 +596,20 @@ class MockStore:
             for i, c in enumerate(seed.SCENE_CANDIDATES)
         ]
         s["status"] = "analyzed"
+        # 분석이 끝난 시점부터 보관 기간을 센다. 기간이 지나면 purge_expired_recordings 가 원본을 지운다.
+        s["recording"]["delete_after"] = iso(datetime.now(timezone.utc) + timedelta(days=self.retention_days))
         return self._session_view(uid, s)
+
+    def purge_expired_recordings(self, at: datetime | None = None) -> int:
+        """보관 기간이 지난 녹음 원본을 삭제하고, 지운 개수를 돌려준다 (주기 작업에서 호출)."""
+        at = at or datetime.now(timezone.utc)
+        count = 0
+        for s in self.sessions.values():
+            rec = s["recording"]
+            if rec and not rec["deleted_at"] and rec.get("delete_after") and parse_iso(rec["delete_after"]) <= at:
+                rec["deleted_at"] = iso(at)
+                count += 1
+        return count
 
     # ------------------------------------------------------------------ 5. 화자 · 장면 후보
     def _analyzed(self, uid: str, sid: str) -> dict:
@@ -580,6 +626,8 @@ class MockStore:
         s = self._analyzed(uid, sid)
         if label not in {sp["label"] for sp in s["speakers"]}:
             raise errors.not_found("화자를 찾을 수 없어요.")
+        if not s["recording"] or s["recording"]["deleted_at"]:
+            raise errors.not_found("녹음 원본이 삭제되어 샘플을 들을 수 없어요.")
         buf = io.BytesIO()
         with wave.open(buf, "wb") as w:
             w.setnchannels(1)
@@ -650,7 +698,7 @@ class MockStore:
         self.episodes[eid] = {
             "id": eid, "group_id": s["group_id"], "session_id": sid, "scene_candidate_id": candidate_id,
             "episode_no": None, "title": cand["title"], "style_key": style_key, "status": "ready",
-            "visibility": "private", "created_by": uid, "created_at": now(), "saved_at": None,
+            "visibility": DEFAULT_VISIBILITY, "created_by": uid, "created_at": now(), "saved_at": None,
             "deleted_at": None, "panels": panels,
         }
         return self._episode_view(uid, self.episodes[eid])

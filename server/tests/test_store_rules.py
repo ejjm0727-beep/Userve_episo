@@ -3,6 +3,8 @@
 특히 '전원 동의 전 녹음 금지', '본인만 동의', '철회 시 폐기·원본 삭제'를 확인한다.
 """
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
 from app.core.errors import ApiError
@@ -168,7 +170,8 @@ def test_full_flow_to_saved_episode(store, me):
 
     store.assign_speakers(me, sid, {"A": demo("minji"), "B": demo("soyeon"), "C": me})
     ep = store.create_episode(me, sid, candidates[0]["id"], "retro-anime")
-    assert ep["status"] == "ready" and ep["episode_no"] is None and ep["visibility"] == "private"
+    assert ep["status"] == "ready" and ep["episode_no"] is None
+    assert ep["visibility"] == "group"   # MVP 결정: 모임 멤버에게 자동 공유
     assert [p["speaker_name"] for p in ep["panels"]] == ["김민지", "박소연", "정하은", "박소연"]
 
     ep = store.patch_panel(me, ep["id"], 3, "마음만은 넉넉했지!", None)
@@ -247,3 +250,66 @@ def test_nickname_is_private_to_owner(store, me):
     assert any(f["nickname"] == "소연이" for f in store.list_friends(me))
     other = store.auth_device("test-device-0004")["user_id"]
     assert all(f["nickname"] is None for f in store.list_friends(other))
+
+
+# ---------------------------------------------------------------- MVP 결정 (2026-11-25)
+def test_original_deleted_after_retention(store, me):
+    sid = full_flow_until_upload(store, me)
+    rec = store.analyze(me, sid)["recording"]
+    delete_after = datetime.strptime(rec["delete_after"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    left = delete_after - datetime.now(timezone.utc)
+    assert timedelta(days=6, hours=23) < left <= timedelta(days=7)
+
+    assert store.purge_expired_recordings(delete_after - timedelta(minutes=1)) == 0
+    assert store.purge_expired_recordings(delete_after) == 1
+    view = store.get_session(me, sid)
+    assert view["recording"] is None and view["status"] == "analyzed"   # 장면 고르기·웹툰 만들기는 계속 가능
+    with pytest.raises(ApiError):   # 음성 샘플은 원본이 없으니 못 들음
+        store.speaker_sample(me, sid, "A")
+    assert store.purge_expired_recordings(delete_after + timedelta(days=1)) == 0   # 두 번 지우지 않음
+
+
+def test_unanalyzed_recording_is_not_purged(store, me):
+    full_flow_until_upload(store, me)
+    assert store.purge_expired_recordings(datetime.now(timezone.utc) + timedelta(days=30)) == 0
+
+
+def recording_session(store, me):
+    s = make_session(store, me)
+    for who in ("soyeon", "minji"):
+        store.consent(demo(who), s["id"], True)
+    store.set_duration(me, s["id"], 300)
+    store.start_recording(me, s["id"])
+    return s["id"]
+
+
+def test_cannot_withdraw_while_recording(store, me):
+    sid = recording_session(store, me)
+    with pytest.raises(ApiError) as e:
+        store.withdraw_consent(demo("soyeon"), sid)
+    assert e.value.status == 409
+
+
+def test_cannot_leave_group_while_recording(store, me):
+    recording_session(store, me)
+    with pytest.raises(ApiError) as e:
+        store.leave_group(demo("soyeon"), MANGWON)
+    assert e.value.status == 409
+
+
+def test_leaving_group_withdraws_consent_and_deletes_original(store, me):
+    sid = full_flow_until_upload(store, me)
+    store.analyze(me, sid)
+    store.leave_group(demo("minji"), MANGWON)
+
+    s = store.sessions[sid]
+    minji = next(p for p in s["participants"] if p["user_id"] == demo("minji"))
+    assert minji["consent_status"] == "withdrawn"
+    assert s["recording"]["deleted_at"] and s["status"] == "discarded"
+    assert all(g["name"] != "망원동 삼총사" for g in store.list_groups(demo("minji")))
+
+
+def test_saved_episodes_are_shared_with_group(store, me):
+    other = store.auth_device("test-device-0005")["user_id"]   # 같은 데모 모임 멤버
+    eps = store.group_episodes(other, MANGWON)
+    assert eps and store.get_episode(other, eps[0]["id"])["visibility"] == "group"

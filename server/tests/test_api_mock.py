@@ -15,7 +15,10 @@ MINJI = seed.demo_id("user:minji")
 
 
 @pytest.fixture
-def client():
+def client(monkeypatch):
+    monkeypatch.setenv("PURGE_INTERVAL_SEC", "0")   # 테스트 중에는 자동 삭제 작업을 돌리지 않는다
+    from app.core.config import get_settings
+    get_settings.cache_clear()
     return TestClient(create_app())
 
 
@@ -98,7 +101,7 @@ def test_full_flow(client, auth):
                      json={"candidate_id": cands[0]["id"], "style_key": styles[0]["key"]}, headers=auth)
     assert ep.status_code == 202
     eid = ep.json()["id"]
-    assert ep.json()["visibility"] == "private"
+    assert ep.json()["visibility"] == "group"
 
     edited = client.patch(f"/v1/episodes/{eid}/panels/2", json={"dialogue": "내 우산은 마음이 넓어!"}, headers=auth)
     assert edited.json()["panels"][1]["dialogue"] == "내 우산은 마음이 넓어!"
@@ -122,3 +125,13 @@ def test_withdraw_deletes_original(client, auth):
 
     res = client.post(f"/v1/sessions/{sid}/consent/withdraw", headers=auth).json()
     assert res["status"] == "discarded" and res["recording"] is None
+
+
+def test_cannot_leave_group_while_recording_api(client, auth):
+    sid = client.post(f"/v1/groups/{MANGWON}/sessions",
+                      json={"participant_ids": [SOYEON], "creator_consent": True}, headers=auth).json()["id"]
+    client.post(f"/v1/dev/sessions/{sid}/simulate-consents", headers=auth)
+    client.patch(f"/v1/sessions/{sid}", json={"duration_limit_sec": 60}, headers=auth)
+    client.post(f"/v1/sessions/{sid}/start", headers=auth)
+    res = client.delete(f"/v1/groups/{MANGWON}/members/me", headers=auth)
+    assert res.status_code == 409

@@ -10,6 +10,10 @@ class Settings(BaseSettings):
 
     app_env: str = "local"
     database_url: str = "postgresql://user:password@localhost:5432/episo"
+    # 녹음 원본은 분석이 끝난 뒤 이 기간 안에 자동 삭제한다 (MVP 결정: 7일)
+    recording_retention_days: int = 7
+    # 보관 기간이 지난 원본을 찾는 주기 (초). 0이면 자동 삭제 작업을 켜지 않는다 (테스트용)
+    purge_interval_sec: int = 3600
 
 
 @lru_cache
