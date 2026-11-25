@@ -35,9 +35,10 @@ server/
     api/routes/        기능별 API (v1_account, v1_social, v1_sessions, v1_episodes)
     core/errors.py     오류 형식 {"error": {"code", "message"}}
     mock/seed.py       목업 예시 데이터 (앱 data.dart 와 같은 내용)
-    mock/store.py      목업 저장소 + 규칙 (동의, 상태 흐름)
+    mock/store.py      메모리 저장소 + 규칙 (STORE=mock)
     db/models.py       DB 테이블 정의 (17개, docs/erd.md 기준)
     db/session.py      DB 연결 (DATABASE_URL)
+    db/store.py        MySQL 저장소 (STORE=db) — mock/store.py 와 같은 메서드·같은 규칙
   migrations/          Alembic 테이블 생성·변경 스크립트
   docs/                ERD, API 명세
   tests/               테스트 (test_*.py)
@@ -72,8 +73,19 @@ uvicorn app.main:app --reload      # http://127.0.0.1:8000/health/db → {"db":"
 테이블 구조를 바꿀 때: `app/db/models.py` 수정 → `alembic revision --autogenerate -m "설명"` → 생성된 파일 확인 → `alembic upgrade head`.
 모델만 고치고 마이그레이션을 안 만들면 `tests/test_db.py` 가 실패해서 알려 준다.
 
+### API가 MySQL에 저장하게 하기 (STORE=db)
+
+`.env` 에 두 줄을 추가하고 서버를 다시 켠다.
+```
+STORE=db
+SECRET_KEY=아무거나-긴-무작위-문자열
+```
+- `STORE=mock`(기본) 이면 지금처럼 메모리 저장, `STORE=db` 이면 MySQL 저장 (서버를 껐다 켜도 남음)
+- 처음 계정을 만들면 예시 친구·모임·회차가 DB에 함께 만들어진다 (`APP_ENV=local` 일 때만)
+- 녹음·사진 **파일 내용은 아직 저장하지 않는다** (형식·크기만). 파일 저장은 다음 단계
+- DB를 처음 상태로 되돌리기: `alembic downgrade base && alembic upgrade head`
+
 > MySQL에서 직접 SQL을 쓸 때 `groups`, `rank`, `key` 는 예약어라 백틱으로 감싼다: ``SELECT * FROM `groups`;``
-> 지금 API는 아직 **목업 저장소(메모리)**를 쓴다. MySQL 저장소로 바꾸는 작업은 다음 PR.
 
 ## 지금 단계: 목업 API
 - 명세: [`docs/api.md`](docs/api.md) · 데이터 구조: [`docs/erd.md`](docs/erd.md)
@@ -93,7 +105,6 @@ uvicorn app.main:app --reload      # http://127.0.0.1:8000/health/db → {"db":"
 3. `GET /v1/groups` → 모임 목록 확인
 
 ## 예정 작업
-1. `mock/store.py` 와 같은 메서드를 가진 MySQL 저장소를 만들어 교체 (다음 PR)
-2. 녹음·사진 파일 실제 저장 (비공개 저장소, 삭제 경로 포함)
-3. AI 모듈과 데이터 형식 약속 → 분석·장면 후보·웹툰 생성 실제 연결
-4. 로그인 방식 확정 후 인증 교체 ([추후 협의])
+1. 녹음·사진 파일 실제 저장 (비공개 저장소, 삭제 경로 포함)
+2. AI 모듈과 데이터 형식 약속 → 분석·장면 후보·웹툰 생성 실제 연결
+3. 이메일·비밀번호 가입·로그인 (MVP 이후, `auth_identities.provider = password`)

@@ -14,12 +14,20 @@ SOYEON = seed.demo_id("user:soyeon")
 MINJI = seed.demo_id("user:minji")
 
 
-@pytest.fixture
-def client(monkeypatch):
+@pytest.fixture(params=["mock", "db"])
+def client(request, monkeypatch, tmp_path):
+    """같은 HTTP 흐름을 메모리 목업과 DB 저장소(sqlite 파일) 모두로 돌린다."""
     monkeypatch.setenv("PURGE_INTERVAL_SEC", "0")   # 테스트 중에는 자동 삭제 작업을 돌리지 않는다
     from app.core.config import get_settings
     get_settings.cache_clear()
-    return TestClient(create_app())
+    store = None
+    if request.param == "db":
+        from sqlalchemy import create_engine
+
+        from app.db.store import SqlStore
+        store = SqlStore(create_engine(f"sqlite:///{tmp_path / 'api.db'}"), secret_key="test-secret",
+                         seed_demo=True, create_tables=True)
+    return TestClient(create_app(store))
 
 
 @pytest.fixture
