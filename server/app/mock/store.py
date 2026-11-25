@@ -1,0 +1,748 @@
+"""목업 저장소: 메모리에 데이터를 두고 docs/api.md 의 규칙대로 동작한다.
+
+- 서버를 껐다 켜면 데이터가 처음 상태로 돌아간다.
+- FastAPI 없이도 동작하도록 순수 파이썬으로 작성했다 (규칙만 따로 테스트 가능).
+- DB가 붙으면 같은 메서드 이름으로 DB 버전을 만들어 바꿔 끼운다.
+- 업로드된 파일(녹음, 사진)의 **내용은 저장하지 않는다.** 크기·형식 같은 정보만 남긴다.
+- 감정·취한 정도·심리 상태를 판단하는 값은 만들지도, 돌려주지도 않는다.
+"""
+
+from __future__ import annotations
+
+import io
+import secrets
+import uuid
+import wave
+from datetime import datetime, timezone
+
+from app.core import errors
+from app.mock import seed
+
+SPEAKER_LABELS = ["A", "B", "C", "D"]
+VISIBILITIES = {"private", "group", "public"}
+MAX_NAME = 12
+MAX_GROUP_NAME = 20
+MAX_DIALOGUE = 100
+MIN_DURATION_SEC, MAX_DURATION_SEC = 30, 3600
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def new_id() -> str:
+    return str(uuid.uuid4())
+
+
+class MockStore:
+    def __init__(self) -> None:
+        self.users: dict[str, dict] = {}
+        self.devices: dict[str, str] = {}          # device_id → user_id
+        self.tokens: dict[str, str] = {}           # access_token → user_id
+        self.photos: dict[str, dict] = {}          # user_id → 사진 정보
+        self.friendships: dict[str, dict] = {}
+        self.nicknames: dict[tuple[str, str], str] = {}
+        self.groups: dict[str, dict] = {}
+        self.members: dict[tuple[str, str], dict] = {}   # (group_id, user_id) → 멤버 정보
+        self.sessions: dict[str, dict] = {}
+        self.episodes: dict[str, dict] = {}
+        self.styles = {s["key"]: dict(s, active=True) for s in seed.COMIC_STYLES}
+        self._seed_demo_world()
+
+    # ------------------------------------------------------------------ 데모 데이터
+    def _seed_demo_world(self) -> None:
+        for key, name, handle in seed.DEMO_USERS:
+            uid = seed.demo_id(f"user:{key}")
+            self.users[uid] = self._user_row(uid, name, handle)
+        for key, name, headline, cover, member_keys in seed.DEMO_GROUPS:
+            gid = seed.demo_id(f"group:{key}")
+            self.groups[gid] = {
+                "id": gid, "name": name, "headline": list(headline), "cover_index": cover,
+                "created_by": seed.demo_id(f"user:{member_keys[0]}"), "created_at": now(),
+                "last_episode_no": 0,
+            }
+            for mk in member_keys:
+                self._add_member(gid, seed.demo_id(f"user:{mk}"), "joined", "member")
+
+    def _attach_demo_world(self, uid: str) -> None:
+        """새 사용자를 데모 친구·모임·회차와 연결한다 (프론트 예시 화면과 같은 상태)."""
+        for key in seed.DEMO_FRIENDS:
+            self._make_friendship(uid, seed.demo_id(f"user:{key}"), "accepted")
+        self._make_friendship(seed.demo_id(f"user:{seed.DEMO_INCOMING_REQUEST}"), uid, "pending")
+        for key, *_rest in seed.DEMO_GROUPS:
+            gid = seed.demo_id(f"group:{key}")
+            self._add_member(gid, uid, "joined", "member")
+            for no, title, date in seed.DEMO_EPISODES[key]:
+                self._seed_episode(gid, uid, no, title, date)
+
+    def _seed_episode(self, gid: str, uid: str, no: int, title: str, date: str) -> None:
+        if any(e["group_id"] == gid and e["episode_no"] == no for e in self.episodes.values()):
+            return
+        people = [uid] + [m for (g, m), row in self.members.items() if g == gid and m != uid and row["status"] == "joined"]
+        label_to_user = {label: people[i % len(people)] for i, label in enumerate(SPEAKER_LABELS)}
+        eid = new_id()
+        self.episodes[eid] = {
+            "id": eid, "group_id": gid, "session_id": None, "scene_candidate_id": None,
+            "episode_no": no, "title": title, "style_key": "retro-anime", "status": "saved",
+            "visibility": "private", "created_by": uid,
+            "created_at": f"{date}T11:00:00Z", "saved_at": f"{date}T11:00:00Z", "deleted_at": None,
+            "panels": self._make_panels(label_to_user),
+        }
+        self.groups[gid]["last_episode_no"] = max(self.groups[gid]["last_episode_no"], no)
+
+    # ------------------------------------------------------------------ 공통 도우미
+    @staticmethod
+    def _user_row(uid: str, name: str, handle: str | None) -> dict:
+        return {
+            "id": uid, "display_name": name, "handle": handle, "notifications_enabled": True,
+            "created_at": now(), "deleted_at": None,
+        }
+
+    def _add_member(self, gid: str, uid: str, status: str, role: str) -> None:
+        self.members[(gid, uid)] = {
+            "group_id": gid, "user_id": uid, "role": role, "status": status,
+            "invited_at": now(), "joined_at": now() if status == "joined" else None,
+        }
+
+    def _make_friendship(self, requester: str, addressee: str, status: str) -> dict:
+        fid = new_id()
+        row = {"id": fid, "requester_id": requester, "addressee_id": addressee, "status": status,
+               "created_at": now(), "responded_at": now() if status != "pending" else None}
+        self.friendships[fid] = row
+        return row
+
+    def _user(self, uid: str) -> dict:
+        user = self.users.get(uid)
+        if not user or user["deleted_at"]:
+            raise errors.not_found("사용자를 찾을 수 없어요.")
+        return user
+
+    def _name_for(self, viewer: str, uid: str) -> str:
+        return self.nicknames.get((viewer, uid)) or self.users[uid]["display_name"]
+
+    def _friendship_between(self, a: str, b: str) -> dict | None:
+        for f in self.friendships.values():
+            if {f["requester_id"], f["addressee_id"]} == {a, b} and f["status"] in ("pending", "accepted"):
+                return f
+        return None
+
+    def _are_friends(self, a: str, b: str) -> bool:
+        f = self._friendship_between(a, b)
+        return bool(f and f["status"] == "accepted")
+
+    def _require_member(self, gid: str, uid: str) -> dict:
+        group = self.groups.get(gid)
+        if not group:
+            raise errors.not_found("모임을 찾을 수 없어요.")
+        m = self.members.get((gid, uid))
+        if not m or m["status"] != "joined":
+            raise errors.forbidden("모임 멤버만 볼 수 있어요.")
+        return group
+
+    def _joined_ids(self, gid: str) -> list[str]:
+        return [u for (g, u), m in self.members.items() if g == gid and m["status"] == "joined"]
+
+    # ------------------------------------------------------------------ 1. 계정
+    def auth_device(self, device_id: str) -> dict:
+        device_id = (device_id or "").strip()
+        if not 8 <= len(device_id) <= 200:
+            raise errors.bad_request("device_id는 8~200자여야 해요.")
+        is_new = device_id not in self.devices or self.users[self.devices[device_id]]["deleted_at"]
+        if is_new:
+            uid = new_id()
+            self.users[uid] = self._user_row(uid, "", None)
+            self.devices[device_id] = uid
+            self._attach_demo_world(uid)
+        uid = self.devices[device_id]
+        token = secrets.token_urlsafe(32)
+        self.tokens[token] = uid
+        return {"access_token": token, "user_id": uid, "is_new": bool(is_new)}
+
+    def user_for_token(self, token: str | None) -> str:
+        uid = self.tokens.get(token or "")
+        if not uid or self.users[uid]["deleted_at"]:
+            raise errors.unauthorized()
+        return uid
+
+    def get_me(self, uid: str) -> dict:
+        u = self._user(uid)
+        photo = self.photos.get(uid)
+        return {
+            "id": uid, "display_name": u["display_name"], "handle": u["handle"],
+            "photo_url": None if not photo else "mock://photo",
+            "profile_completed": bool(u["display_name"] and photo),
+            "notifications_enabled": u["notifications_enabled"],
+        }
+
+    def _check_name(self, name: str) -> str:
+        name = (name or "").strip()
+        if not 1 <= len(name) <= MAX_NAME:
+            raise errors.bad_request(f"이름은 1~{MAX_NAME}자로 입력해 주세요.")
+        return name
+
+    def put_profile(self, uid: str, display_name: str) -> dict:
+        u = self._user(uid)
+        u["display_name"] = self._check_name(display_name)
+        if not u["handle"]:
+            u["handle"] = f"@user.{uid[:6]}"
+        return self.get_me(uid)
+
+    def put_photo(self, uid: str, content_type: str, size: int, ai_reference_consent: bool) -> dict:
+        self._user(uid)
+        if not ai_reference_consent:
+            raise errors.bad_request("사진을 AI 참고 이미지로 쓰는 데 동의해야 올릴 수 있어요.")
+        if not (content_type or "").startswith("image/"):
+            raise errors.bad_request("이미지 파일만 올릴 수 있어요.")
+        if size <= 0:
+            raise errors.bad_request("빈 파일이에요.")
+        ts = now()
+        self.photos[uid] = {"content_type": content_type, "size": size, "ai_reference_consented_at": ts}
+        return {"photo_url": "mock://photo", "ai_reference_consented_at": ts}
+
+    def delete_photo(self, uid: str) -> None:
+        self._user(uid)
+        self.photos.pop(uid, None)
+
+    def patch_me(self, uid: str, display_name: str | None, notifications_enabled: bool | None) -> dict:
+        u = self._user(uid)
+        if display_name is not None:
+            u["display_name"] = self._check_name(display_name)
+        if notifications_enabled is not None:
+            u["notifications_enabled"] = notifications_enabled
+        return self.get_me(uid)
+
+    def delete_me(self, uid: str) -> None:
+        u = self._user(uid)
+        u["deleted_at"] = now()
+        self.photos.pop(uid, None)
+        for s in self.sessions.values():
+            if any(p["user_id"] == uid for p in s["participants"]) and s["recording"]:
+                s["recording"]["deleted_at"] = s["recording"]["deleted_at"] or now()
+        for t in [t for t, owner in self.tokens.items() if owner == uid]:
+            del self.tokens[t]
+
+    # ------------------------------------------------------------------ 2. 친구
+    def _friend_view(self, viewer: str, uid: str) -> dict:
+        u = self.users[uid]
+        return {"user_id": uid, "display_name": u["display_name"], "handle": u["handle"],
+                "nickname": self.nicknames.get((viewer, uid)),
+                "photo_url": "mock://photo" if uid in self.photos else None}
+
+    def search_user(self, viewer: str, handle: str) -> dict:
+        handle = (handle or "").strip()
+        if handle and not handle.startswith("@"):
+            handle = "@" + handle
+        for u in self.users.values():
+            if u["handle"] == handle and not u["deleted_at"] and u["id"] != viewer:
+                f = self._friendship_between(viewer, u["id"])
+                relation = "none"
+                if f and f["status"] == "accepted":
+                    relation = "friend"
+                elif f:
+                    relation = "request_sent" if f["requester_id"] == viewer else "request_received"
+                return dict(self._friend_view(viewer, u["id"]), relation=relation)
+        raise errors.not_found("해당 핸들의 사용자가 없어요.")
+
+    def list_friends(self, uid: str) -> list[dict]:
+        out = []
+        for f in self.friendships.values():
+            if f["status"] == "accepted" and uid in (f["requester_id"], f["addressee_id"]):
+                other = f["addressee_id"] if f["requester_id"] == uid else f["requester_id"]
+                if not self.users[other]["deleted_at"]:
+                    out.append(self._friend_view(uid, other))
+        return out
+
+    def list_friend_requests(self, uid: str, direction: str) -> list[dict]:
+        if direction not in ("incoming", "outgoing"):
+            raise errors.bad_request("direction은 incoming 또는 outgoing 이어야 해요.")
+        key = "addressee_id" if direction == "incoming" else "requester_id"
+        other_key = "requester_id" if direction == "incoming" else "addressee_id"
+        return [
+            {"id": f["id"], "user": self._friend_view(uid, f[other_key]), "created_at": f["created_at"]}
+            for f in self.friendships.values() if f["status"] == "pending" and f[key] == uid
+        ]
+
+    def send_friend_request(self, uid: str, target: str) -> dict:
+        if target == uid:
+            raise errors.bad_request("자기 자신에게는 요청할 수 없어요.")
+        self._user(target)
+        if self._friendship_between(uid, target):
+            raise errors.conflict("이미 친구이거나 요청 중이에요.")
+        f = self._make_friendship(uid, target, "pending")
+        return {"id": f["id"], "status": "pending"}
+
+    def respond_friend_request(self, uid: str, request_id: str, accept: bool) -> dict:
+        f = self.friendships.get(request_id)
+        if not f or f["status"] != "pending":
+            raise errors.not_found("친구 요청을 찾을 수 없어요.")
+        if f["addressee_id"] != uid:
+            raise errors.forbidden("받은 요청만 응답할 수 있어요.")
+        f["status"] = "accepted" if accept else "declined"
+        f["responded_at"] = now()
+        return {"id": f["id"], "status": f["status"]}
+
+    def remove_friend(self, uid: str, other: str) -> None:
+        f = self._friendship_between(uid, other)
+        if not f or f["status"] != "accepted":
+            raise errors.not_found("친구가 아니에요.")
+        f["status"] = "removed"
+
+    def set_nickname(self, uid: str, other: str, nickname: str | None) -> dict:
+        if not self._are_friends(uid, other):
+            raise errors.not_found("친구가 아니에요.")
+        nickname = (nickname or "").strip()
+        if len(nickname) > MAX_NAME:
+            raise errors.bad_request(f"별명은 {MAX_NAME}자 이하로 입력해 주세요.")
+        if nickname:
+            self.nicknames[(uid, other)] = nickname
+        else:
+            self.nicknames.pop((uid, other), None)
+        return self._friend_view(uid, other)
+
+    # ------------------------------------------------------------------ 3. 모임
+    def _group_summary(self, gid: str) -> dict:
+        g = self.groups[gid]
+        saved = [e for e in self.episodes.values() if e["group_id"] == gid and e["status"] == "saved" and not e["deleted_at"]]
+        has_session = any(s["group_id"] == gid for s in self.sessions.values())
+        return {"id": gid, "name": g["name"], "member_count": len(self._joined_ids(gid)),
+                "cover_index": g["cover_index"], "headline": g["headline"],
+                "has_activity": bool(saved or has_session),
+                "latest_episode_no": max((e["episode_no"] for e in saved), default=None)}
+
+    def list_groups(self, uid: str) -> list[dict]:
+        return [self._group_summary(g) for (g, u), m in self.members.items() if u == uid and m["status"] == "joined"]
+
+    def create_group(self, uid: str, name: str, invitee_ids: list[str]) -> dict:
+        name = (name or "").strip()
+        if not 1 <= len(name) <= MAX_GROUP_NAME:
+            raise errors.bad_request(f"모임 이름은 1~{MAX_GROUP_NAME}자로 입력해 주세요.")
+        invitees = list(dict.fromkeys(invitee_ids))
+        if not invitees:
+            raise errors.bad_request("친구를 한 명 이상 초대해 주세요.")
+        for i in invitees:
+            if not self._are_friends(uid, i):
+                raise errors.bad_request("친구만 초대할 수 있어요.")
+        wanted = set(invitees) | {uid}
+        duplicate_of = None
+        for (g, u), m in self.members.items():
+            if u == uid and m["status"] == "joined":
+                members = {x for (gg, x), mm in self.members.items() if gg == g and mm["status"] in ("joined", "invited")}
+                if members == wanted:
+                    duplicate_of = g
+                    break
+        gid = new_id()
+        self.groups[gid] = {"id": gid, "name": name, "headline": ["앞으로 쌓일", "우리의 이야기"],
+                            "cover_index": 2, "created_by": uid, "created_at": now(), "last_episode_no": 0}
+        self._add_member(gid, uid, "joined", "owner")
+        for i in invitees:
+            self._add_member(gid, i, "invited", "member")
+        return dict(self.get_group(uid, gid), duplicate_of=duplicate_of)
+
+    def get_group(self, uid: str, gid: str) -> dict:
+        g = self._require_member(gid, uid)
+        members = [
+            {"user_id": m["user_id"], "display_name": self._name_for(uid, m["user_id"]),
+             "role": m["role"], "status": m["status"]}
+            for (gg, _), m in self.members.items() if gg == gid and m["status"] in ("joined", "invited")
+        ]
+        sessions = sorted((s for s in self.sessions.values() if s["group_id"] == gid), key=lambda s: s["created_at"])
+        saved = sorted((e for e in self.episodes.values() if e["group_id"] == gid and e["status"] == "saved" and not e["deleted_at"]),
+                       key=lambda e: e["episode_no"])
+        recent = {
+            "session": None if not sessions else {
+                "id": sessions[-1]["id"], "status": sessions[-1]["status"],
+                "duration_ms": (sessions[-1]["recording"] or {}).get("duration_ms"),
+                "participant_count": len(sessions[-1]["participants"]), "started_at": sessions[-1]["started_at"]},
+            "episode": None if not saved else {
+                "id": saved[-1]["id"], "episode_no": saved[-1]["episode_no"], "created_at": saved[-1]["saved_at"]},
+        }
+        return {"id": gid, "name": g["name"], "headline": g["headline"], "cover_index": g["cover_index"],
+                "members": members, "recent": recent}
+
+    def patch_group(self, uid: str, gid: str, name: str | None, headline: list[str] | None) -> dict:
+        g = self._require_member(gid, uid)
+        if name is not None:
+            name = name.strip()
+            if not 1 <= len(name) <= MAX_GROUP_NAME:
+                raise errors.bad_request(f"모임 이름은 1~{MAX_GROUP_NAME}자로 입력해 주세요.")
+            g["name"] = name
+        if headline is not None:
+            if len(headline) != 2 or any(len(h) > 20 for h in headline):
+                raise errors.bad_request("표지 문구는 20자 이하 두 줄이에요.")
+            g["headline"] = list(headline)
+        return self.get_group(uid, gid)
+
+    def invite_members(self, uid: str, gid: str, user_ids: list[str]) -> dict:
+        self._require_member(gid, uid)
+        for i in user_ids:
+            if not self._are_friends(uid, i):
+                raise errors.bad_request("친구만 초대할 수 있어요.")
+            m = self.members.get((gid, i))
+            if m and m["status"] in ("joined", "invited"):
+                continue
+            self._add_member(gid, i, "invited", "member")
+        return self.get_group(uid, gid)
+
+    def list_group_invites(self, uid: str) -> list[dict]:
+        out = []
+        for (g, u), m in self.members.items():
+            if u == uid and m["status"] == "invited":
+                out.append(dict(self._group_summary(g), invited_at=m["invited_at"]))
+        return out
+
+    def respond_group_invite(self, uid: str, gid: str, accept: bool) -> dict:
+        m = self.members.get((gid, uid))
+        if not m or m["status"] != "invited":
+            raise errors.not_found("모임 초대를 찾을 수 없어요.")
+        m["status"] = "joined" if accept else "declined"
+        if accept:
+            m["joined_at"] = now()
+        return {"group_id": gid, "status": m["status"]}
+
+    def leave_group(self, uid: str, gid: str) -> None:
+        self._require_member(gid, uid)
+        self.members[(gid, uid)]["status"] = "left"
+
+    # ------------------------------------------------------------------ 4. 녹음 세션 · 동의
+    def _session(self, uid: str, sid: str) -> dict:
+        s = self.sessions.get(sid)
+        if not s:
+            raise errors.not_found("녹음 세션을 찾을 수 없어요.")
+        if not any(p["user_id"] == uid for p in s["participants"]):
+            raise errors.forbidden("세션 참여자만 볼 수 있어요.")
+        return s
+
+    @staticmethod
+    def _all_agreed(s: dict) -> bool:
+        return all(p["consent_status"] == "agreed" for p in s["participants"])
+
+    def _session_view(self, uid: str, s: dict) -> dict:
+        rec = s["recording"]
+        return {
+            "id": s["id"], "group_id": s["group_id"], "status": s["status"],
+            "duration_limit_sec": s["duration_limit_sec"],
+            "participants": [
+                {"user_id": p["user_id"], "display_name": self._name_for(uid, p["user_id"]),
+                 "consent_status": p["consent_status"]} for p in s["participants"]],
+            "all_agreed": self._all_agreed(s),
+            "recording": None if not rec or rec["deleted_at"] else {"duration_ms": rec["duration_ms"], "uploaded_at": rec["uploaded_at"]},
+            "started_at": s["started_at"], "ended_at": s["ended_at"],
+        }
+
+    def create_session(self, uid: str, gid: str, participant_ids: list[str], creator_consent: bool) -> dict:
+        self._require_member(gid, uid)
+        others = [p for p in dict.fromkeys(participant_ids) if p != uid]
+        if not others:
+            raise errors.bad_request("함께할 참여자를 한 명 이상 골라 주세요.")
+        if len(others) + 1 > len(SPEAKER_LABELS):
+            raise errors.bad_request(f"지금은 최대 {len(SPEAKER_LABELS)}명까지 녹음할 수 있어요.")
+        joined = set(self._joined_ids(gid))
+        if any(p not in joined for p in others):
+            raise errors.bad_request("모임 멤버만 참여자로 고를 수 있어요.")
+        sid = new_id()
+        participants = [{"user_id": uid, "consent_status": "agreed" if creator_consent else "pending",
+                         "consented_at": now() if creator_consent else None, "withdrawn_at": None}]
+        participants += [{"user_id": p, "consent_status": "pending", "consented_at": None, "withdrawn_at": None} for p in others]
+        self.sessions[sid] = {
+            "id": sid, "group_id": gid, "created_by": uid, "created_at": now(),
+            "duration_limit_sec": None, "status": "waiting_consent", "participants": participants,
+            "recording": None, "started_at": None, "ended_at": None,
+            "speakers": [], "candidates": [],
+        }
+        return self._session_view(uid, self.sessions[sid])
+
+    def get_session(self, uid: str, sid: str) -> dict:
+        return self._session_view(uid, self._session(uid, sid))
+
+    def list_consent_requests(self, uid: str) -> list[dict]:
+        out = []
+        for s in self.sessions.values():
+            if s["status"] != "waiting_consent":
+                continue
+            for p in s["participants"]:
+                if p["user_id"] == uid and p["consent_status"] == "pending":
+                    out.append({"session_id": s["id"], "group": self._group_summary(s["group_id"]),
+                                "requested_by": self._name_for(uid, s["created_by"]), "created_at": s["created_at"]})
+        return out
+
+    def _discard(self, s: dict) -> None:
+        s["status"] = "discarded"
+        if s["recording"] and not s["recording"]["deleted_at"]:
+            s["recording"]["deleted_at"] = now()
+
+    def consent(self, uid: str, sid: str, agree: bool) -> dict:
+        """동의는 본인만 할 수 있다. 전원 동의하면 ready, 한 명이라도 거절하면 폐기."""
+        s = self._session(uid, sid)
+        if s["status"] not in ("waiting_consent", "ready"):
+            raise errors.conflict("지금은 동의 여부를 바꿀 수 없어요.")
+        me = next(p for p in s["participants"] if p["user_id"] == uid)
+        if agree:
+            me["consent_status"], me["consented_at"] = "agreed", now()
+            if self._all_agreed(s):
+                s["status"] = "ready"
+        else:
+            me["consent_status"] = "declined"
+            self._discard(s)
+        return self._session_view(uid, s)
+
+    def withdraw_consent(self, uid: str, sid: str) -> dict:
+        """언제든 철회 가능. 세션을 폐기하고 녹음 원본이 있으면 삭제한다."""
+        s = self._session(uid, sid)
+        me = next(p for p in s["participants"] if p["user_id"] == uid)
+        if me["consent_status"] != "agreed":
+            raise errors.conflict("동의한 상태에서만 철회할 수 있어요.")
+        me["consent_status"], me["withdrawn_at"] = "withdrawn", now()
+        self._discard(s)
+        return self._session_view(uid, s)
+
+    def set_duration(self, uid: str, sid: str, duration_limit_sec: int) -> dict:
+        s = self._session(uid, sid)
+        if s["status"] not in ("waiting_consent", "ready"):
+            raise errors.conflict("녹음을 시작한 뒤에는 시간을 바꿀 수 없어요.")
+        if not MIN_DURATION_SEC <= duration_limit_sec <= MAX_DURATION_SEC:
+            raise errors.bad_request(f"녹음 시간은 {MIN_DURATION_SEC}초~{MAX_DURATION_SEC}초 사이여야 해요.")
+        s["duration_limit_sec"] = duration_limit_sec
+        return self._session_view(uid, s)
+
+    def start_recording(self, uid: str, sid: str) -> dict:
+        s = self._session(uid, sid)
+        if not self._all_agreed(s):
+            raise errors.consent_incomplete()
+        if s["status"] != "ready":
+            raise errors.conflict("녹음을 시작할 수 있는 상태가 아니에요.")
+        if not s["duration_limit_sec"]:
+            raise errors.conflict("녹음 시간을 먼저 정해 주세요.")
+        s["status"], s["started_at"] = "recording", now()
+        return self._session_view(uid, s)
+
+    def upload_recording(self, uid: str, sid: str, content_type: str, size: int, duration_ms: int | None) -> dict:
+        s = self._session(uid, sid)
+        if not self._all_agreed(s):
+            raise errors.consent_incomplete()
+        if s["status"] != "recording":
+            raise errors.conflict("녹음 중인 세션에만 파일을 올릴 수 있어요.")
+        if not (content_type or "").startswith("audio/"):
+            raise errors.bad_request("음성 파일만 올릴 수 있어요.")
+        if size <= 0:
+            raise errors.bad_request("빈 파일이에요.")
+        limit_ms = s["duration_limit_sec"] * 1000
+        s["recording"] = {"content_type": content_type, "size": size,
+                          "duration_ms": min(duration_ms or limit_ms, limit_ms),
+                          "uploaded_at": now(), "deleted_at": None}
+        s["status"], s["ended_at"] = "uploaded", now()
+        return self._session_view(uid, s)
+
+    def delete_recording(self, uid: str, sid: str) -> dict:
+        """원본 삭제는 참여자 누구나 요청할 수 있다. 분석 전이면 세션도 폐기한다."""
+        s = self._session(uid, sid)
+        if not s["recording"] or s["recording"]["deleted_at"]:
+            raise errors.not_found("삭제할 녹음 원본이 없어요.")
+        s["recording"]["deleted_at"] = now()
+        if s["status"] in ("uploaded", "analyzing"):
+            s["status"] = "discarded"
+        return self._session_view(uid, s)
+
+    def discard_session(self, uid: str, sid: str) -> dict:
+        s = self._session(uid, sid)
+        if s["status"] == "discarded":
+            raise errors.conflict("이미 폐기된 세션이에요.")
+        self._discard(s)
+        return self._session_view(uid, s)
+
+    def analyze(self, uid: str, sid: str) -> dict:
+        """목업: 바로 analyzed 로 바꾸고 예시 화자·장면 후보를 만든다 (실제로는 AI 모듈 호출)."""
+        s = self._session(uid, sid)
+        if s["status"] not in ("uploaded", "failed"):
+            raise errors.conflict("녹음 업로드가 끝난 세션만 분석할 수 있어요.")
+        if not s["recording"] or s["recording"]["deleted_at"]:
+            raise errors.conflict("녹음 원본이 없어 분석할 수 없어요.")
+        labels = SPEAKER_LABELS[: len(s["participants"])]
+        s["speakers"] = [{"label": lb, "sample_text": seed.SPEAKER_SAMPLES[i], "user_id": None} for i, lb in enumerate(labels)]
+        s["candidates"] = [
+            dict(c, id=new_id(), rank=i + 1, source="ai", rationale_kind="estimate", model_version=seed.MOCK_MODEL_VERSION)
+            for i, c in enumerate(seed.SCENE_CANDIDATES)
+        ]
+        s["status"] = "analyzed"
+        return self._session_view(uid, s)
+
+    # ------------------------------------------------------------------ 5. 화자 · 장면 후보
+    def _analyzed(self, uid: str, sid: str) -> dict:
+        s = self._session(uid, sid)
+        if s["status"] != "analyzed":
+            raise errors.conflict("분석이 끝난 뒤에 볼 수 있어요.")
+        return s
+
+    def get_speakers(self, uid: str, sid: str) -> list[dict]:
+        return [dict(sp) for sp in self._analyzed(uid, sid)["speakers"]]
+
+    def speaker_sample(self, uid: str, sid: str, label: str) -> bytes:
+        """목업: 1초짜리 무음 WAV. 세션 참여자만 받을 수 있다."""
+        s = self._analyzed(uid, sid)
+        if label not in {sp["label"] for sp in s["speakers"]}:
+            raise errors.not_found("화자를 찾을 수 없어요.")
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(8000)
+            w.writeframes(b"\x00\x00" * 8000)
+        return buf.getvalue()
+
+    def assign_speakers(self, uid: str, sid: str, assignments: dict[str, str]) -> list[dict]:
+        s = self._analyzed(uid, sid)
+        labels = {sp["label"] for sp in s["speakers"]}
+        participant_ids = {p["user_id"] for p in s["participants"]}
+        if set(assignments) != labels:
+            raise errors.bad_request("모든 화자에 사람을 한 명씩 연결해 주세요.")
+        if any(v not in participant_ids for v in assignments.values()):
+            raise errors.bad_request("세션 참여자만 연결할 수 있어요.")
+        if len(set(assignments.values())) != len(assignments):
+            raise errors.bad_request("한 사람을 두 화자에 연결할 수 없어요.")
+        for sp in s["speakers"]:
+            sp["user_id"] = assignments[sp["label"]]
+        return self.get_speakers(uid, sid)
+
+    def get_candidates(self, uid: str, sid: str) -> list[dict]:
+        keep = ("id", "rank", "start_ms", "end_ms", "title", "quote", "rationale", "rationale_kind")
+        return [{k: c[k] for k in keep} for c in self._analyzed(uid, sid)["candidates"]]
+
+    # ------------------------------------------------------------------ 6. 그림체 · 웹툰
+    def list_styles(self) -> list[dict]:
+        return [{k: v for k, v in s.items() if k != "active"} for s in self.styles.values() if s["active"]]
+
+    def _make_panels(self, label_to_user: dict[str, str]) -> list[dict]:
+        return [
+            {"order": i + 1, "speaker_user_id": label_to_user.get(label), "dialogue": text,
+             "scene_desc": scene, "image_url": None, "edited_by_user": False}
+            for i, (scene, label, text) in enumerate(seed.PANELS)
+        ]
+
+    def _episode(self, uid: str, eid: str) -> dict:
+        e = self.episodes.get(eid)
+        if not e or e["deleted_at"]:
+            raise errors.not_found("회차를 찾을 수 없어요.")
+        self._require_member(e["group_id"], uid)
+        return e
+
+    def _episode_view(self, uid: str, e: dict) -> dict:
+        panels = [dict(p, speaker_name=self._name_for(uid, p["speaker_user_id"]) if p["speaker_user_id"] else None)
+                  for p in e["panels"]]
+        return {"id": e["id"], "group_id": e["group_id"], "status": e["status"], "episode_no": e["episode_no"],
+                "title": e["title"], "style_key": e["style_key"], "visibility": e["visibility"],
+                "created_at": e["created_at"], "saved_at": e["saved_at"], "panels": panels}
+
+    def create_episode(self, uid: str, sid: str, candidate_id: str, style_key: str) -> dict:
+        """목업: 바로 ready 상태로 4컷을 만든다 (실제로는 AI 생성 작업을 걸고 generating 으로 시작)."""
+        s = self._analyzed(uid, sid)
+        cand = next((c for c in s["candidates"] if c["id"] == candidate_id), None)
+        if not cand:
+            raise errors.bad_request("이 세션의 장면 후보가 아니에요.")
+        if style_key not in self.styles or not self.styles[style_key]["active"]:
+            raise errors.bad_request("없는 그림체예요.")
+        if any(sp["user_id"] is None for sp in s["speakers"]):
+            raise errors.conflict("목소리 연결을 먼저 완료해 주세요.")
+        label_to_user = {sp["label"]: sp["user_id"] for sp in s["speakers"]}
+        fallback = s["speakers"][0]["user_id"]
+        panels = self._make_panels(label_to_user)
+        for p in panels:
+            p["speaker_user_id"] = p["speaker_user_id"] or fallback
+        eid = new_id()
+        self.episodes[eid] = {
+            "id": eid, "group_id": s["group_id"], "session_id": sid, "scene_candidate_id": candidate_id,
+            "episode_no": None, "title": cand["title"], "style_key": style_key, "status": "ready",
+            "visibility": "private", "created_by": uid, "created_at": now(), "saved_at": None,
+            "deleted_at": None, "panels": panels,
+        }
+        return self._episode_view(uid, self.episodes[eid])
+
+    def get_episode(self, uid: str, eid: str) -> dict:
+        return self._episode_view(uid, self._episode(uid, eid))
+
+    def retry_episode(self, uid: str, eid: str) -> dict:
+        e = self._episode(uid, eid)
+        if e["status"] != "failed":
+            raise errors.conflict("실패한 회차만 다시 만들 수 있어요.")
+        e["status"] = "ready"
+        return self._episode_view(uid, e)
+
+    def patch_panel(self, uid: str, eid: str, order: int, dialogue: str | None, speaker_user_id: str | None) -> dict:
+        e = self._episode(uid, eid)
+        if e["status"] not in ("ready", "saved"):
+            raise errors.conflict("완성된 회차만 수정할 수 있어요.")
+        panel = next((p for p in e["panels"] if p["order"] == order), None)
+        if not panel:
+            raise errors.not_found("컷 번호는 1~4예요.")
+        if dialogue is not None:
+            dialogue = dialogue.strip()
+            if not 1 <= len(dialogue) <= MAX_DIALOGUE:
+                raise errors.bad_request(f"대사는 1~{MAX_DIALOGUE}자로 입력해 주세요.")
+            panel["dialogue"] = dialogue
+        if speaker_user_id is not None:
+            allowed = set(self._joined_ids(e["group_id"]))
+            if e["session_id"]:
+                allowed = {p["user_id"] for p in self.sessions[e["session_id"]]["participants"]}
+            if speaker_user_id not in allowed:
+                raise errors.bad_request("대화에 참여한 사람만 고를 수 있어요.")
+            panel["speaker_user_id"] = speaker_user_id
+        panel["edited_by_user"] = True
+        return self._episode_view(uid, e)
+
+    def save_episode(self, uid: str, eid: str) -> dict:
+        e = self._episode(uid, eid)
+        if e["status"] != "ready":
+            raise errors.conflict("완성되었고 아직 저장하지 않은 회차만 저장할 수 있어요.")
+        g = self.groups[e["group_id"]]
+        g["last_episode_no"] += 1
+        e["episode_no"], e["status"], e["saved_at"] = g["last_episode_no"], "saved", now()
+        return self._episode_view(uid, e)
+
+    def patch_episode(self, uid: str, eid: str, title: str | None, visibility: str | None) -> dict:
+        e = self._episode(uid, eid)
+        if title is not None:
+            title = title.strip()
+            if not 1 <= len(title) <= 30:
+                raise errors.bad_request("제목은 1~30자로 입력해 주세요.")
+            e["title"] = title
+        if visibility is not None:
+            if visibility not in VISIBILITIES:
+                raise errors.bad_request("visibility는 private, group, public 중 하나예요.")
+            e["visibility"] = visibility
+        return self._episode_view(uid, e)
+
+    def delete_episode(self, uid: str, eid: str) -> None:
+        self._episode(uid, eid)["deleted_at"] = now()
+
+    # ------------------------------------------------------------------ 7. 아카이브
+    def archive(self, uid: str, q: str | None) -> list[dict]:
+        q = (q or "").strip()
+        books = []
+        for g in self.list_groups(uid):
+            if q and q not in g["name"]:
+                continue
+            count = sum(1 for e in self.episodes.values()
+                        if e["group_id"] == g["id"] and e["status"] == "saved" and not e["deleted_at"])
+            books.append(dict(g, episode_count=count))
+        return books
+
+    def group_episodes(self, uid: str, gid: str) -> list[dict]:
+        self._require_member(gid, uid)
+        eps = [e for e in self.episodes.values() if e["group_id"] == gid and e["status"] == "saved" and not e["deleted_at"]]
+        eps.sort(key=lambda e: e["episode_no"], reverse=True)
+        return [{"id": e["id"], "episode_no": e["episode_no"], "title": e["title"], "style_key": e["style_key"],
+                 "created_at": e["saved_at"], "thumbnail_url": None} for e in eps]
+
+    # ------------------------------------------------------------------ 개발용 (APP_ENV=local/test 에서만 노출)
+    def dev_simulate_consents(self, uid: str, sid: str) -> dict:
+        """프론트 데모의 '동의 받기' 버튼 대용. 실제 서비스에서는 각자 기기에서 동의한다."""
+        s = self._session(uid, sid)
+        for p in s["participants"]:
+            if p["user_id"] != uid and p["consent_status"] == "pending":
+                self.consent(p["user_id"], sid, True)
+        return self._session_view(uid, s)
+
+    def dev_simulate_invite_accepts(self, uid: str, gid: str) -> dict:
+        self._require_member(gid, uid)
+        for (g, u), m in list(self.members.items()):
+            if g == gid and m["status"] == "invited":
+                self.respond_group_invite(u, gid, True)
+        return self.get_group(uid, gid)
