@@ -30,6 +30,7 @@ const Map<String, String> _paths = {
   'camera':
       '<path d="M4 8h4l1.5-2h5L16 8h4v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
   'clock': '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>',
+  'qr': '<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><path d="M14 14h3v3M20 14v1M14 20h3M20 18v3"/>',
   'send': '<path d="m3 4 18 8-18 8 3-8zM6 12h15"/>',
   'volume': '<path d="M5 10v4h4l5 4V6l-5 4z"/><path d="M17 9a4 4 0 0 1 0 6"/>',
 };

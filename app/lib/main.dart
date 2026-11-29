@@ -9,6 +9,7 @@ import 'screens/part3.dart';
 import 'screens/part4.dart';
 import 'screens/part5.dart';
 import 'screens/part6.dart';
+import 'screens/part7.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -44,7 +45,10 @@ class Shell extends StatelessWidget {
       case 'groupList': return const GroupListScreen();
       case 'friends': return const FriendsScreen();
       case 'archive': return const ArchiveScreen();
-      case 'createGroup': return const CreateGroupScreen();
+      case 'createGroup': return const CreateGroupScreen2();
+      case 'terms': return const TermsScreen();
+      case 'qrInvite': return const QrInviteScreen();
+      case 'qrScan': return const QrScanScreen();
       case 'group': return const GroupScreen();
       case 'participants': return const ParticipantsScreen();
       case 'consent': return const ConsentScreen();
@@ -72,7 +76,7 @@ class Shell extends StatelessWidget {
     final s = AppScope.of(context);
     final sc = s.screen;
     final withNav = sc == 'home' || sc == 'friends' || sc == 'archive';
-    final secondary = sc != 'home' && sc != 'archive' && sc != 'generation';
+    final secondary = sc != 'home' && sc != 'archive' && sc != 'generation' && sc != 'qrScan';
     String? bg;
     if (sc == 'archive' || sc == 'duration') bg = 'assets/images/episo-archive-background.png';
     if (sc == 'saved') bg = 'assets/images/episo-saved-background.png';

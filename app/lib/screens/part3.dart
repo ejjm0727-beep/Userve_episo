@@ -307,6 +307,12 @@ class ReviewScreen extends StatelessWidget {
                 onTap: () => s.update(() => s.redoModal = true)),
             const SizedBox(height: 10),
             Btn('이 녹음 사용하기', onTap: () => s.go('analysis')),
+            const SizedBox(height: 10),
+            // 임시: 오류 화면 확인용 (확인 후 삭제)
+            Btn('[임시] 오류 페이지 보기', kind: BtnKind.secondary, onTap: () {
+              s.go('analysis');
+              s.update(() => s.aiError = true);
+            }),
           ]),
         ),
       ]),

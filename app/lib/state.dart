@@ -17,6 +17,7 @@ class AppState extends ChangeNotifier {
   bool groupMade = false;
   bool groupAccepted = false;
   bool notificationsOn = true;
+  final Set<String> optIn = {}; // camera | photo | notification
   final List<String> _history = [];
   Map<String, ImageProvider> groupImages = {};
   String selectedGroupId = 'mangwon';
@@ -75,7 +76,7 @@ class AppState extends ChangeNotifier {
         name = s;
         go('home');
       } else {
-        go('profile');
+        go('terms');
       }
     });
   }
@@ -148,7 +149,7 @@ class AppState extends ChangeNotifier {
       fallback();
       return;
     }
-    final skip = <String>{'analysis', 'generation', 'recording', 'record', 'saved', 'splash', 'profile'};
+    final skip = <String>{'analysis', 'generation', 'recording', 'record', 'saved', 'splash', 'profile', 'terms'};
     if (screen == 'review') skip.addAll(['participants', 'consent', 'duration']);
     while (_history.isNotEmpty) {
       final p = _history.removeLast();
@@ -164,7 +165,17 @@ class AppState extends ChangeNotifier {
   bool _fromSaved = false;
 
   void go(String s) {
-    if (!_back && s != screen) {
+    if (!_back && s == 'episodes' && screen == 'reader') {
+      // 웹툰에서 '목록'으로 돌아올 때: 이전 목록 기록을 접어서 뒤로가기가 보관함으로 가게 한다.
+      final i = _history.lastIndexOf('episodes');
+      if (i >= 0) {
+        _history.removeRange(i, _history.length);
+      } else {
+        _history
+          ..clear()
+          ..add('archive');
+      }
+    } else if (!_back && s != screen) {
       if (s == 'home' || s == 'friends' || s == 'archive') {
         _history.clear();
       } else {

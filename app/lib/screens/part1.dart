@@ -154,7 +154,7 @@ class _ProfileState extends State<ProfileScreen> {
           Center(
             child: Tap(
               onTap: () async {
-                final p = await pickImage();
+                final p = await pickImageWithConsent(context, s);
                 if (p != null) s.update(() => s.profilePhoto = p);
               },
               child: SizedBox(
@@ -301,7 +301,7 @@ Widget groupCard(BuildContext context, GroupSummary g) {
     child: Row(children: [
       Tap(
         onTap: () async {
-          final p = await pickImage();
+          final p = await pickImageWithConsent(context, s);
           if (p != null) {
             s.update(() => s.groupImages[g.id] = p);
             s.showToast('모임 이미지를 변경했어요');
@@ -432,7 +432,7 @@ class HomeScreen extends StatelessWidget {
                     child: const Ico('bell', color: C.purpleDark))),
                 const SizedBox(width: 9),
                 Builder(builder: (bc) => _homeTool(
-                    onTap: () => showProfileBubble(bc, s, pickImage),
+                    onTap: () => showProfileBubble(bc, s, () => pickImageWithConsent(bc, s)),
                     child: Avatar(s.displayName, image: s.profilePhoto, size: 38, border: false))),
               ]),
             ]),
@@ -671,6 +671,36 @@ class GroupListScreen extends StatelessWidget {
                         style: noto(9, color: const Color(0xFF766986))),
                   ])),
                   const SizedBox(width: 12),
+                  const Ico('chevron', size: 18, color: Color(0xFF60438F)),
+                ]),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Tap(
+              onTap: () async {
+                if (await ensureConsent(context, s, 'camera')) s.go('qrScan');
+              },
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 76),
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                decoration: BoxDecoration(
+                    color: const Color(0xFFFFF6C6),
+                    borderRadius: BorderRadius.circular(21),
+                    border: Border.all(color: const Color(0xFFD9C6F0))),
+                child: Row(children: [
+                  Container(
+                    width: 46,
+                    height: 46,
+                    decoration: BoxDecoration(color: const Color(0xFFA88ADB), borderRadius: BorderRadius.circular(17)),
+                    child: const Center(child: Ico('qr', size: 24, color: Colors.white)),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text('QR로 모임 참여', style: noto(13, w: FontWeight.w700, color: const Color(0xFF60438F))),
+                    const SizedBox(height: 4),
+                    Text('친구의 QR 코드를 스캔해 참여해요', style: noto(9, color: const Color(0xFF766986))),
+                  ])),
                   const Ico('chevron', size: 18, color: Color(0xFF60438F)),
                 ]),
               ),
@@ -1280,4 +1310,9 @@ class ArchiveScreen extends StatelessWidget {
       ),
     ]);
   }
+}
+
+Future<ImageProvider?> pickImageWithConsent(BuildContext c, AppState s) async {
+  if (!await ensureConsent(c, s, 'photo')) return null;
+  return pickImage();
 }

@@ -5,7 +5,7 @@ import 'theme.dart';
 import 'widgets.dart';
 
 Future<void> episoDialog(BuildContext context,
-    {required String title, String? body, Widget? content, List<Widget> actions = const []}) {
+    {required String title, String? body, Widget? content, List<Widget> actions = const [], bool tail = true}) {
   return showGeneralDialog(
     context: context,
     barrierDismissible: true,
@@ -40,7 +40,7 @@ Future<void> episoDialog(BuildContext context,
           ]),
         ),
       ),
-      const CustomPaint(size: Size(22, 12), painter: _DlgTail()),
+      if (tail) const CustomPaint(size: Size(22, 12), painter: _DlgTail()),
       ]),
     ),
   );
@@ -330,3 +330,28 @@ void showDuplicateGroup(BuildContext c, AppState s, GroupSummary g) => episoDial
       }),
       dlgBtn(c, '취소', () => Navigator.pop(c), primary: false),
     ]);
+
+/// 선택 동의 항목(camera / photo / notification)이 꺼져 있으면 동의 팝업을 띄운다.
+Future<bool> ensureConsent(BuildContext c, AppState s, String key) async {
+  if (s.optIn.contains(key)) return true;
+  const label = {'camera': '카메라', 'photo': '사진', 'notification': '알림'};
+  const why = {
+    'camera': 'QR 코드로 모임에 참여할 때 카메라를 사용해요.',
+    'photo': '프로필 사진을 고를 때 사진을 사용해요.',
+    'notification': '모임 초대와 친구 요청을 알림으로 알려드려요.',
+  };
+  var ok = false;
+  await episoDialog(c,
+      tail: false,
+      title: '${label[key]} 사용에 동의할까요?',
+      body: '${why[key]}\n동의하지 않으면 이 기능을 사용할 수 없어요.',
+      actions: [
+        dlgBtn(c, '동의하고 계속', () {
+          ok = true;
+          Navigator.pop(c);
+        }),
+        dlgBtn(c, '취소', () => Navigator.pop(c), primary: false),
+      ]);
+  if (ok) s.update(() => s.optIn.add(key));
+  return ok;
+}

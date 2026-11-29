@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../data.dart';
+import '../dialogs.dart';
 import '../icons.dart';
 import '../state.dart';
 import '../theme.dart';
@@ -87,15 +88,48 @@ class SavedScreen extends StatelessWidget {
   }
 }
 
-class EpisodesScreen extends StatelessWidget {
+class EpisodesScreen extends StatefulWidget {
   const EpisodesScreen({super.key});
+  @override
+  State<EpisodesScreen> createState() => _EpisodesState();
+}
+
+class _EpisodesState extends State<EpisodesScreen> {
+  bool editing = false;
+
+  void _confirmDelete(AppState s, Episode ep) => episoDialog(context,
+      tail: false,
+      title: '내 보관함에서 삭제할까요?',
+      body: '${ep.no}화 ${ep.title}\n다른 모임원의 보관함에는 영향을 주지 않아요. 에피소드 번호도 그대로 유지돼요.',
+      actions: [
+        dlgBtn(context, '삭제', () {
+          Navigator.pop(context);
+          s.update(() => s.deletedEpisodes.add('${s.selectedArchiveBookId}-${ep.no}'));
+          s.showToast('내 보관함에서 삭제했어요');
+        }, danger: true),
+        dlgBtn(context, '취소', () => Navigator.pop(context), primary: false),
+      ]);
+
   @override
   Widget build(BuildContext context) {
     final s = AppScope.of(context);
     final b = s.activeArchiveBook;
     final eps = s.episodes;
     return Column(children: [
-      Header(b.name, onBack: () => s.go('archive')),
+      Header(b.name,
+          onBack: () => s.go('archive'),
+          right: editing
+              ? Tap(
+                  onTap: () => setState(() => editing = false),
+                  child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                      child: Text('완료', style: noto(13, w: FontWeight.w800, color: C.purpleDark))))
+              : Builder(
+                  builder: (bc) => IconBtn('more',
+                      onTap: () => showBubble(
+                          bc,
+                          (c) => bubbleItem(c, '에피소드 삭제', () => setState(() => editing = true), danger: true),
+                          width: 160)))),
       Expanded(
         child: SingleChildScrollView(
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -143,6 +177,10 @@ class EpisodesScreen extends StatelessWidget {
                 for (final ep in eps)
                   Tap(
                     onTap: () {
+                      if (editing) {
+                        _confirmDelete(s, ep);
+                        return;
+                      }
                       s.update(() {
                         s.selectedEpisodeNo = ep.no;
                         s.readerBack = 'episodes';
@@ -164,7 +202,9 @@ class EpisodesScreen extends StatelessWidget {
                           ]),
                         ),
                         const SizedBox(width: 16),
-                        const Ico('chevron', size: 20, color: C.muted),
+                        editing
+                            ? const Ico('trash', size: 20, color: C.red)
+                            : const Ico('chevron', size: 20, color: C.muted),
                       ]),
                     ),
                   ),

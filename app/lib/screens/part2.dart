@@ -6,6 +6,7 @@ import '../theme.dart';
 import '../widgets.dart';
 import '../dialogs.dart';
 import 'part1.dart';
+import 'part7.dart';
 
 class SelRow extends StatelessWidget {
   final String name, sub;
@@ -195,8 +196,8 @@ class GroupScreen extends StatelessWidget {
                   Text('멤버 ${g.members + (s.extraMembers[g.id]?.length ?? 0)}명', style: noto(9, color: const Color(0xFF81768E))),
                 ]),
               )),
-              IconBtn('plus', size: 38, color: vi, onTap: () => showAddMember(context, s, g)),
-              IconBtn('users', size: 38, color: vi, onTap: () => showMembers(context, s, g)),
+
+              IconBtn('users', size: 38, color: vi, onTap: () => showMemberSheet(context, s, g)),
               IconBtn('more', size: 38, color: vi, onTap: () => s.showToast('모임 설정은 준비 중이에요')),
             ]),
           ),
@@ -480,7 +481,7 @@ class ParticipantsScreen extends StatelessWidget {
       Header('참여자 선택', onBack: () => s.go('group')),
       Expanded(
         child: Scroll(top: 20, bottom: 38, [
-          const StepBar(1, 3),
+          const StepBar(1, 2),
           introCopy('이번 대화에는', '누가 함께하나요?', '모임 전체 멤버 중 지금 이 자리에 있는 사람만 선택해 주세요.', compact: true),
           SelRow(s.displayName, '녹음 진행자 · 나', const Color(0xFFDDCCFA), true, image: s.profilePhoto),
           for (final f in s.visibleFriends)
@@ -494,7 +495,7 @@ class ParticipantsScreen extends StatelessWidget {
                   : () {
                       s.consents = ['me'];
                       s.assignments = {};
-                      s.go('consent');
+                      s.go('duration');
                     }),
         ]),
       ),
@@ -656,10 +657,10 @@ class DurationScreen extends StatelessWidget {
     }
 
     return Column(children: [
-      Header('녹음 시간', onBack: () => s.go('consent')),
+      Header('녹음 시간', onBack: () => s.go('participants')),
       Expanded(
         child: Scroll(top: 20, bottom: 38, [
-          const StepBar(3, 3),
+          const StepBar(2, 2),
           Container(
             constraints: const BoxConstraints(minHeight: 150),
             margin: const EdgeInsets.fromLTRB(0, 24, 0, 18),
@@ -685,9 +686,9 @@ class DurationScreen extends StatelessWidget {
           ),
           Padding(
             padding: const EdgeInsets.only(top: 4, bottom: 28),
-            child: Row(children: [opt(300, '짧고 가볍게'), const SizedBox(width: 13), opt(600, '충분히 길게')]),
+            child: Row(children: [opt(300, '짧고 선명한 순간'), const SizedBox(width: 13), opt(600, '여유로운 긴 이야기')]),
           ),
-          Btn('녹음 시작하기', onTap: () {
+          Btn('${s.durationLimit ~/ 60}분 녹음 준비하기', onTap: () {
             s.seconds = 0;
             s.recordState = 'ready';
             s.go('recording');

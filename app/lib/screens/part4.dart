@@ -6,7 +6,7 @@ import '../state.dart';
 import '../theme.dart';
 import '../widgets.dart';
 import 'part1.dart';
-import 'part2.dart';
+import 'part7.dart';
 
 // ───────── ComicPanel
 class ComicPanel extends StatelessWidget {
@@ -331,6 +331,12 @@ class StylesScreen extends StatelessWidget {
               ])),
           const SizedBox(height: 25),
           Btn('웹툰 만들기', icon: 'spark', onTap: () => s.go('generation')),
+          const SizedBox(height: 10),
+          // 임시: 오류 화면 확인용 (확인 후 삭제)
+          Btn('[임시] 오류 페이지 보기', kind: BtnKind.secondary, onTap: () {
+            s.go('generation');
+            s.update(() => s.aiError = true);
+          }),
         ]),
       ),
     ]);
@@ -411,30 +417,7 @@ class _LoadingState extends State<LoadingScreen> with SingleTickerProviderStateM
   Widget build(BuildContext context) {
     final s = AppScope.of(context);
     final top = topInset(context);
-    if (s.aiError) {
-      return Container(
-        decoration: _loadBg,
-        padding: const EdgeInsets.symmetric(horizontal: 22),
-        child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-          Container(
-              width: 80,
-              height: 80,
-              margin: const EdgeInsets.only(bottom: 25),
-              decoration: const BoxDecoration(color: Color(0xFFFDEBEE), shape: BoxShape.circle),
-              child: const Center(child: Ico('close', size: 30, color: C.red))),
-          eyebrow('잠시 문제가 생겼어요'),
-          Text(widget.generation ? '웹툰을 만들지 못했어요' : '대화를 분석하지 못했어요',
-              textAlign: TextAlign.center, style: noto(26, w: FontWeight.w700, color: const Color(0xFF594178), ls: -1)),
-          const SizedBox(height: 14),
-          Text('연결 상태를 확인하고 다시 시도해 주세요.\n녹음과 선택한 내용은 안전하게 남아 있어요.',
-              textAlign: TextAlign.center, style: noto(13, color: C.muted, height: 1.65)),
-          const SizedBox(height: 30),
-          Btn('다시 시도하기', onTap: () => s.go(widget.generation ? 'generation' : 'analysis')),
-          const SizedBox(height: 5),
-          Btn('이전 화면으로', kind: BtnKind.ghost, onTap: () => s.go(widget.generation ? 'styles' : 'review')),
-        ]),
-      );
-    }
+    if (s.aiError) return AiErrorView(widget.generation);
     final tall = MediaQuery.of(context).size.height > 740;
     final cloud = Positioned(
         left: 0,
@@ -508,16 +491,20 @@ class _LoadingState extends State<LoadingScreen> with SingleTickerProviderStateM
       decoration: _loadBg,
       child: Stack(children: [
         cloud,
-        Padding(
-          padding: EdgeInsets.only(top: tall ? 88 : (88 > top + 18 ? 88 : top + 18)),
+        Positioned(
+          left: 0,
+          right: 0,
+          top: tall ? 88 : (88 > top + 18 ? 88 : top + 18),
           child: Column(children: [
             brandLogo(inverse: true, height: 40),
             SizedBox(height: tall ? 10 : 5),
             Text('우리의 이야기가 웹툰이 되는 중...',
                 style: noto(14, w: FontWeight.w600, color: Colors.white.withOpacity(0.94), ls: -0.28,
                     shadows: [Shadow(color: const Color(0xFF5A4485).withOpacity(0.2), blurRadius: 8, offset: const Offset(0, 2))])),
-            Transform.translate(
-              offset: Offset(0, tall ? 46 : 30),
+          ]),
+        ),
+        Positioned.fill(
+          child: Center(
               child: SizedBox(
                 height: tall ? 304 : 250,
                 width: tall ? 398 : double.infinity,
@@ -537,8 +524,7 @@ class _LoadingState extends State<LoadingScreen> with SingleTickerProviderStateM
                   },
                 ),
               ),
-            ),
-          ]),
+          ),
         ),
         Positioned(
           left: 22,
@@ -736,22 +722,7 @@ class _EditState extends State<EditScreen> {
                   child: ComicPanel(i, img, height: 220, who: s.panelPeople[i], text: s.panelTexts[i])),
             ),
             const SizedBox(height: 18),
-            Row(children: [
-              Expanded(
-                  child: Container(
-                      height: 40,
-                      alignment: Alignment.center,
-                      decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: C.purple, width: 2))),
-                      child: Text('대사 수정', style: noto(13, w: FontWeight.w700, color: C.purpleDark)))),
-              Expanded(
-                  child: Tap(
-                      onTap: () => s.showToast('인물 변경 메뉴를 열었어요'),
-                      child: Container(
-                          height: 40,
-                          alignment: Alignment.center,
-                          decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: C.line))),
-                          child: Text('인물 변경', style: noto(13, color: C.muted))))),
-            ]),
+            Container(height: 4, decoration: BoxDecoration(color: const Color(0xFFE4DAF5), borderRadius: BorderRadius.circular(9))),
             const SizedBox(height: 20),
             Text('말풍선 대사', style: noto(13, w: FontWeight.w700, color: const Color(0xFF4C3C5A))),
             const SizedBox(height: 9),

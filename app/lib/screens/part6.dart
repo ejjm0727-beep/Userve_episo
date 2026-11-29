@@ -98,7 +98,10 @@ class SettingsScreen extends StatelessWidget {
                       value: s.notificationsOn,
                       activeColor: Colors.white,
                       activeTrackColor: C.purple,
-                      onChanged: (v) => s.update(() => s.notificationsOn = v))),
+                      onChanged: (v) async {
+                        if (v && !await ensureConsent(context, s, 'notification')) return;
+                        s.update(() => s.notificationsOn = v);
+                      })),
               _row('이름 변경', sub: s.displayName, onTap: () => _rename(context, s)),
               _row('로그아웃', danger: true, last: true, onTap: () => _logout(context, s)),
             ]),
