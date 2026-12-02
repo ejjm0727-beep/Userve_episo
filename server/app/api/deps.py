@@ -10,6 +10,11 @@ def get_store(request: Request) -> MockStore:
     return request.app.state.store
 
 
+def get_ai_runner(request: Request):
+    """AI 분석 진행기 (AI_MODE=remote 일 때만, 아니면 None)."""
+    return getattr(request.app.state, "ai_runner", None)
+
+
 def current_user(
     authorization: str | None = Header(default=None),
     store: MockStore = Depends(get_store),

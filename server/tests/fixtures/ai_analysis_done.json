@@ -1,0 +1,26 @@
+{
+  "id": "rec0test0001", "title": "망원동 삼총사", "status": "done", "stage": "done", "error": null,
+  "model": "gemini-3.8-flash",
+  "audio_deleted": false, "audio_delete_after": "2026-12-09 17:00:00",
+  "speakers": [
+    { "index": 1, "label": "화자 A", "voice": "낮고 차분한 목소리", "sample_text": "비 온다, 우산 있는 사람?",
+      "sample_url": "/recordings/rec0test0001/speakers/1/sample.wav", "person": null },
+    { "index": 2, "label": "화자 B", "voice": "밝고 빠른 목소리", "sample_text": "내 우산에 다 들어와!",
+      "sample_url": "/recordings/rec0test0001/speakers/2/sample.wav", "person": null }
+  ],
+  "scenes": [
+    { "rank": 2, "start": "06:41", "end": "07:20", "title": "지름길의 비밀", "summary": "길 안내 중 같은 편의점이 다시 보인다.",
+      "speakers": ["화자 A", "화자 B"], "criteria": ["웃음"],
+      "reason_short": "자신만만한 말 뒤에 웃음이 이어져서 추천했어요.", "reason": "(긴 근거)",
+      "quotes": [ { "time": "06:45", "speaker": "화자 B", "text": "여기가 지름길이야." },
+                  { "time": "06:52", "speaker": "화자 A", "text": "근데 왜 그 편의점이 또 보여?" } ],
+      "storyboard_ready": true },
+    { "rank": 1, "start": "03:18", "end": "04:02", "title": "비 오는 날의 우산 작전", "summary": "우산 하나에 셋이 들어가려 한다.",
+      "speakers": ["화자 A", "화자 B"], "criteria": ["웃음", "박수", "감탄사"],
+      "reason_short": "웃음과 박수가 함께 터져서 추천했어요.", "reason": "(긴 근거)",
+      "quotes": [ { "time": "03:20", "speaker": "화자 A", "text": "분명 셋이 들어갈 수 있다며?" },
+                  { "time": "03:24", "speaker": "화자 B", "text": "마음만은 가능했지." },
+                  { "time": "03:30", "speaker": "화자 A", "text": "세 번째 줄은 안 들어가야 함" } ],
+      "storyboard_ready": false }
+  ]
+}

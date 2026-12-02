@@ -1,0 +1,155 @@
+"""분석을 뒤에서 진행한다: 녹음 올리기 → 몇 초마다 상태 확인 → 화자·장면 후보 저장.
+
+AI 분석은 10분 녹음에 1~2분 걸려서, `POST /v1/sessions/{id}/analyze` 는 바로 analyzing 을 돌려주고
+여기서 이어 간다. 앱은 `GET /v1/sessions/{id}` 로 analyzed / failed 를 기다린다.
+
+- 서버를 다시 켜면 analyzing 인 세션을 이어서 확인한다 (resume).
+- 분석 중에 세션이 폐기되면, AI 쪽 처리가 끝나기를 기다렸다가 AI 쪽 녹음도 지운다.
+- 작업 큐(1안: Celery)가 붙으면 이 클래스를 그쪽 작업으로 옮긴다.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+from app.ai.client import AiError, AiUnavailable
+from app.ai.mapping import AiFormatError, map_analysis
+
+log = logging.getLogger("episo.ai")
+
+MSG_UNAVAILABLE = "AI 서버에 연결하지 못했어요. 잠시 뒤 다시 시도해 주세요."
+MSG_TIMEOUT = "분석이 너무 오래 걸려 멈췄어요. 다시 시도해 주세요."
+MSG_FAILED = "분석에 실패했어요. 다시 시도해 주세요."
+MSG_NO_AUDIO = "녹음 원본이 없어 분석할 수 없어요."
+
+
+class AnalysisRunner:
+    def __init__(self, store, ai, *, poll_sec: float = 2.0, timeout_sec: float = 20 * 60,
+                 max_errors: int = 5, sleep=time.sleep, clock=time.monotonic, workers: int = 4) -> None:
+        self.store, self.ai = store, ai
+        self.poll_sec, self.timeout_sec, self.max_errors = poll_sec, timeout_sec, max_errors
+        self._sleep, self._clock = sleep, clock
+        self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="ai-analysis")
+        self._active: set[str] = set()
+        self._lock = threading.Lock()
+
+    # ------------------------------------------------------------------ 바깥에서 부르는 것
+    def submit(self, sid: str) -> None:
+        """뒤에서 분석을 진행한다. 같은 세션을 두 번 넣어도 한 번만 돈다."""
+        with self._lock:
+            if sid in self._active:
+                return
+            self._active.add(sid)
+        self._pool.submit(self._guarded, sid)
+
+    def resume(self) -> int:
+        """서버를 켤 때: analyzing 으로 남아 있는 세션을 다시 확인한다."""
+        ids = self.store.analyzing_session_ids()
+        for sid in ids:
+            self.submit(sid)
+        return len(ids)
+
+    def shutdown(self) -> None:
+        self._pool.shutdown(wait=False, cancel_futures=True)
+
+    # ------------------------------------------------------------------ 진행
+    def _guarded(self, sid: str) -> None:
+        try:
+            self.run(sid)
+        except Exception:   # 뒤에서 도는 작업이 죽어서 세션이 analyzing 에 멈추지 않게
+            log.exception("분석 작업 오류 (세션 %s)", sid)
+            self._fail(sid, None, MSG_FAILED)
+        finally:
+            with self._lock:
+                self._active.discard(sid)
+
+    def run(self, sid: str) -> None:
+        """한 세션의 분석을 끝까지 진행한다 (테스트에서는 바로 부른다)."""
+        job = self.store.ai_job(sid)
+        if job is None:
+            return
+        rid = job["ai_recording_id"] or self._upload(sid, job)
+        if rid is None:
+            return
+        self._poll(sid, rid)
+
+    def _upload(self, sid: str, job: dict) -> str | None:
+        data = self.store.files.get(job["storage_key"])
+        if data is None:
+            self._fail(sid, None, MSG_NO_AUDIO)
+            return None
+        try:
+            rid = self.ai.upload_recording(data, job["filename"], job["content_type"],
+                                           job["num_speakers"], job["title"])
+        except AiUnavailable as e:
+            log.warning("AI 업로드 실패 (세션 %s): %s", sid, e)
+            self._fail(sid, None, MSG_UNAVAILABLE)
+            return None
+        except AiError as e:
+            log.warning("AI 가 녹음을 거절 (세션 %s): %s", sid, e)
+            self._fail(sid, None, MSG_FAILED)
+            return None
+        if not self.store.set_ai_recording_id(sid, rid):
+            self._cleanup(rid)   # 올리는 사이 세션이 폐기됨
+            return None
+        return rid
+
+    def _poll(self, sid: str, rid: str) -> None:
+        deadline = self._clock() + self.timeout_sec
+        errors = 0
+        while True:
+            try:
+                resp = self.ai.get_recording(rid)
+                errors = 0
+            except AiUnavailable as e:
+                errors += 1
+                log.warning("AI 상태 확인 실패 %d/%d (세션 %s): %s", errors, self.max_errors, sid, e)
+                if errors >= self.max_errors:
+                    self._fail(sid, rid, MSG_UNAVAILABLE)
+                    return
+                self._sleep(self.poll_sec)
+                continue
+            except AiError as e:   # 예: AI 쪽에서 녹음이 지워짐(404)
+                log.warning("AI 상태 확인 거절 (세션 %s): %s", sid, e)
+                self._fail(sid, rid, MSG_FAILED)
+                return
+
+            status = resp.get("status")
+            if self.store.ai_job(sid) is None:          # 분석 중에 세션이 폐기됨
+                if status != "processing":
+                    self._cleanup(rid)
+                    return
+            elif status == "done":
+                try:
+                    result = map_analysis(resp)
+                except (AiFormatError, KeyError, TypeError, ValueError) as e:
+                    log.warning("AI 응답 형식 오류 (세션 %s): %s", sid, e)
+                    self._fail(sid, rid, MSG_FAILED)
+                    return
+                if not self.store.complete_analysis(sid, result):
+                    self._cleanup(rid)
+                return
+            elif status == "failed":
+                log.warning("AI 분석 실패 (세션 %s): %s", sid, resp.get("error"))
+                self._fail(sid, rid, MSG_FAILED)
+                return
+
+            if self._clock() >= deadline:
+                self._fail(sid, rid, MSG_TIMEOUT)
+                return
+            self._sleep(self.poll_sec)
+
+    # ------------------------------------------------------------------ 정리
+    def _fail(self, sid: str, rid: str | None, message: str) -> None:
+        self.store.fail_analysis(sid, message)
+        if rid:
+            self._cleanup(rid)   # 다시 시도하면 새로 올리므로, 실패한 AI 쪽 녹음은 지운다
+
+    def _cleanup(self, rid: str) -> None:
+        try:
+            self.ai.delete_recording(rid)
+        except (AiError, AiUnavailable) as e:   # 처리 중(409)이거나 꺼져 있으면 AI 쪽 7일 자동 삭제에 맡긴다
+            log.warning("AI 쪽 녹음 %s 삭제 실패: %s", rid, e)

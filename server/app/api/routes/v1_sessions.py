@@ -7,7 +7,7 @@
 from fastapi import APIRouter, Depends, File, Form, Response, UploadFile
 from pydantic import BaseModel
 
-from app.api.deps import current_user, get_store
+from app.api.deps import current_user, get_ai_runner, get_store
 from app.api.uploads import read_limited
 from app.core.files import MAX_RECORDING_BYTES
 from app.mock.store import MockStore
@@ -90,9 +90,14 @@ def discard(session_id: str, uid: str = Depends(current_user), store: MockStore 
     return store.discard_session(uid, session_id)
 
 
-@router.post("/sessions/{session_id}/analyze", status_code=202, tags=["4. 녹음·동의"], summary="분석 시작")
-def analyze(session_id: str, uid: str = Depends(current_user), store: MockStore = Depends(get_store)):
-    return store.analyze(uid, session_id)
+@router.post("/sessions/{session_id}/analyze", status_code=202, tags=["4. 녹음·동의"],
+             summary="분석 시작 (AI 연결 시 analyzing → 몇 초마다 세션 조회로 analyzed/failed 확인)")
+def analyze(session_id: str, uid: str = Depends(current_user), store: MockStore = Depends(get_store),
+            runner=Depends(get_ai_runner)):
+    view = store.analyze(uid, session_id)
+    if runner is not None and view["status"] == "analyzing":
+        runner.submit(session_id)   # 응답은 바로 돌려주고 분석은 뒤에서 진행
+    return view
 
 
 # ---------------------------------------------------------------- 분석 결과
