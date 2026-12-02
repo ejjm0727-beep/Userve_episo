@@ -31,8 +31,8 @@ def db_url(tmp_path):
     return f"sqlite:///{tmp_path / 'episo-test.db'}"
 
 
-def test_has_17_tables_and_no_judgement_columns():
-    assert len(m.ALL_TABLES) == 17
+def test_has_19_tables_and_no_judgement_columns():
+    assert len(m.ALL_TABLES) == 19
     forbidden = ("emotion", "mood", "drunk", "intox", "sentiment", "mental")
     for table in Base.metadata.tables.values():
         for col in table.columns:

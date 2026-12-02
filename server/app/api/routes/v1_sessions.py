@@ -1,6 +1,7 @@
 """4. 녹음 세션 · 동의, 5. 분석 결과 (docs/api.md §4, §5)
 
 핵심 규칙: 참여자 전원이 동의하기 전에는 녹음 시작·업로드를 409 CONSENT_INCOMPLETE 로 거절한다.
+녹음 동의는 가입 약관의 recording_ai 로 받는다. 동의해 둔 참여자는 세션을 만들 때 바로 agreed 가 된다.
 """
 
 from fastapi import APIRouter, Depends, File, Form, Response, UploadFile

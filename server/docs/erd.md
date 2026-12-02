@@ -1,7 +1,7 @@
 # episo 데이터 구조 (ERD) 초안
 
 > 상태: **초안 v0.2** (2026-11-25 MVP 결정 반영) · 작성: 서버(이영현) · 기준: `app/flutter-init` 브랜치의 프론트 화면(2026-11-25)
-> DB는 **MySQL 8**(1안, 2026-11-25 변경)이다. 테이블 정의는 `server/app/db/models.py`, 생성 스크립트는 `server/migrations/`. 표에는 테이블 17개가 있다.
+> DB는 **MySQL 8**(1안, 2026-11-25 변경)이다. 테이블 정의는 `server/app/db/models.py`, 생성 스크립트는 `server/migrations/`. 표에는 테이블 19개가 있다 (12/02: `group_invite_codes`, `user_agreements` 추가).
 
 ## 1. 설계 원칙 → 테이블 반영
 
@@ -268,6 +268,10 @@ erDiagram
 - **comic_styles**: 그림체 정의(데이터). 코드에 박지 않고 행으로 관리해서, 그림체를 추가할 때 코드를 바꾸지 않아도 된다.
 - **episodes**: 모임별 회차다. 상태는 `generating → ready(저장 전) → saved`이고, 실패하면 `failed`다. `episode_no`는 저장할 때 붙고, 모임 안에서 1화, 2화…로 이어진다. 삭제는 `deleted_at`으로 처리하고, 번호는 다시 쓰지 않는다.
 - **panels**: 4컷 각각이다. "패널 수정" 화면에서 대사와 인물을 바꾸면 `edited_by_user = true`가 된다.
+
+### 초대 · 약관 동의 (2026-12-02 추가)
+- **group_invite_codes**: QR 초대 코드. `code`(8자리, 기본키), `group_id`, `created_by`, `created_at`, `expires_at`(발급 + 10분), `revoked_at`(새 코드 발급 시). 모임은 최대 4명.
+- **user_agreements**: 가입 약관 동의. (`user_id`, `item`) 기본키, `version`, `agreed`, `agreed_at`, `withdrawn_at`. 항목: `terms`·`privacy`·`recording_ai`(필수), `camera`·`photo`·`notification`(선택). 철회해도 행을 남긴다.
 
 ## 4. 화면 ↔ 테이블
 

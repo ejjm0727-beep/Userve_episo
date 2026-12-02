@@ -135,18 +135,21 @@ waiting_consent ──(전원 동의)──▶ ready ──start──▶ record
 uploaded ──analyze──▶ analyzing ──▶ analyzed   (실패 시 failed → 재시도 가능)
 ```
 
+**녹음 동의는 회원가입 때 받는다 (팀 결정, 2026-12-02).** 가입 약관의 `recording_ai`(대화 녹음 및 AI 분석, 필수)에 동의해 둔 참여자는 세션을 만들 때 바로 `agreed`로 들어가고, 전원이 그렇다면 세션이 처음부터 `ready`다. `recording_ai` 동의 기록이 없는 참여자만 `pending`으로 남아 아래 세션별 동의를 거친다 (동의 기록이 없는 기존 계정 대비).
+
 **서버가 반드시 지키는 규칙**
 1. 참여자 **전원**의 `consent_status`가 `agreed`가 아니면 `start`와 녹음 업로드를 **409 `CONSENT_INCOMPLETE`**로 거절한다.
 2. 동의는 **본인만** 할 수 있다. 세션을 만든 사람이 다른 사람의 동의를 대신 처리할 수 없다.
 3. **녹음 중에는 철회할 수 없다** (409). 녹음 전·후에 철회하면 세션을 `discarded`로 바꾸고 원본이 있으면 삭제한다.
    - **모임 탈퇴 = 동의 철회**: 탈퇴하면 그 모임에서 참여한 세션을 모두 철회 처리하고 원본을 삭제한다. 녹음 중에는 탈퇴할 수 없다 (409).
    - 이미 저장된 회차의 처리는 [추후 협의].
+   - **`recording_ai` 철회 = 동의 철회**: `PUT /v1/me/agreements`로 `recording_ai: false`를 보내면 녹음 전(`waiting_consent`·`ready`) 세션의 동의를 철회하고 폐기한다. 녹음 중인 세션이 있으면 409로 거절한다.
 4. 녹음 원본은 **분석이 끝난 뒤 7일 안에 자동 삭제**한다. 세션 응답의 `recording.delete_after`에 삭제 예정 시각이 있다. 원본이 지워져도 장면 후보·회차 만들기는 계속할 수 있고, 화자 음성 샘플만 들을 수 없다.
 5. 감정·취한 정도·심리 상태를 판단하는 값은 **어떤 API도 돌려주지 않는다**.
 
 | 메서드 | 경로 | 화면 | 설명 |
 |---|---|---|---|
-| POST | `/v1/groups/{id}/sessions` | 참여자 선택 | `{ "participant_ids": [...] }` → `waiting_consent`. 만든 사람도 참여자이며, 만든 사람의 동의는 생성 요청에 `"creator_consent": true`로 함께 받는다 |
+| POST | `/v1/groups/{id}/sessions` | 참여자 선택 | `{ "participant_ids": [...] }` → 전원이 가입 때 `recording_ai`에 동의했으면 `ready`, 아니면 `waiting_consent`. 만든 사람도 참여자다. `"creator_consent": true`는 가입 동의 기록이 없을 때만 쓰는 예비 경로 |
 | GET | `/v1/sessions/{id}` | 녹음 동의 | 참여자별 동의 상태 (앱이 주기적으로 조회) |
 | GET | `/v1/me/consent-requests` | 동의 요청 받기 (추가 예정) | 내가 응답해야 할 동의 요청 |
 | POST | `/v1/sessions/{id}/consent` | 동의 요청 받기 | 본인 동의·거절 `{ "agree": true }` |
@@ -293,3 +296,53 @@ GET /v1/groups/{id}/episodes →
 - 비밀번호 찾기 포함 여부
 - 실시간 알림: 주기 조회로 충분한지 (MVP는 주기 조회)
 - 업로드 용량·녹음 최대 길이, 음성 파일 형식 (프론트 녹음 패키지와 함께 결정)
+
+## 11. QR 초대 코드 (2026-12-02 추가)
+> 앱의 'QR 초대'·'QR로 모임 참여' 화면용. 코드는 **10분** 유효, 같은 모임에서 새로 발급하면 이전 코드는 바로 못 쓴다. **모임은 최대 4명**(참여 + 초대 중).
+> QR 내용은 앱이 쓰던 형식 그대로 `episo://join?group=<모임 id>&code=<코드>` — 응답의 `join_url` 을 그대로 QR로 그리면 된다.
+
+| 메서드 | 경로 | 화면 | 설명 |
+|---|---|---|---|
+| POST | `/v1/groups/{id}/invite-code` | 모임 초대(QR) | 코드 발급. 모임 멤버만. `201` |
+| GET | `/v1/invites/{code}` | QR 스캔 직후 | 어떤 모임인지 미리 보기. 만료·없는 코드면 404 |
+| POST | `/v1/invites/{code}/join` | QR 스캔 → 참여 | 모임 참여. 친구가 아니어도 됨. 이미 멤버면 그대로 200. 꽉 찼으면 409 `GROUP_FULL` |
+
+```json
+POST /v1/groups/{id}/invite-code →
+{ "code": "K7Q2MXRA", "group_id": "…",
+  "join_url": "episo://join?group=…&code=K7Q2MXRA",
+  "expires_at": "2026-12-02T07:10:00Z" }
+
+GET /v1/invites/K7Q2MXRA →
+{ "group": { "id": "…", "name": "망원동 삼총사", "member_count": 3 },
+  "expires_at": "2026-12-02T07:10:00Z", "already_member": false }
+```
+- 코드는 대문자·숫자 8자리(헷갈리는 0/O, 1/I 없음). 소문자로 보내도 된다.
+- 모임 만들기(`POST /v1/groups`)와 친구 초대(`POST /v1/groups/{id}/invites`)도 4명을 넘으면 거절한다.
+
+## 12. 가입 약관 동의 (2026-12-02 추가)
+> 앱의 '약관동의' 화면용. 서버에 **언제, 어떤 버전에 동의했는지, 언제 철회했는지**를 남긴다.
+
+| 키 | 앱 표시 | 필수 |
+|---|---|---|
+| `terms` | 서비스이용약관 | ✅ |
+| `privacy` | 개인정보 수집·이용 | ✅ |
+| `recording_ai` | 대화 녹음 및 AI 분석 | ✅ |
+| `camera` | 카메라 | 선택 |
+| `photo` | 사진 | 선택 |
+| `notification` | 알림 | 선택 |
+
+| 메서드 | 경로 | 설명 |
+|---|---|---|
+| GET | `/v1/me/agreements` | 내 동의 상태 (`all_required_agreed` 로 필수 3개 완료 여부) |
+| PUT | `/v1/me/agreements` | 동의·철회 기록. **보낸 항목만** 바뀐다. `false` = 철회 |
+
+```json
+PUT /v1/me/agreements
+{ "version": "2026-12", "items": { "terms": true, "privacy": true, "recording_ai": true, "camera": false } }
+→ { "version": "2026-12", "all_required_agreed": true,
+    "items": [ { "key": "terms", "label": "서비스이용약관", "required": true, "agreed": true, "agreed_at": "…" }, … ] }
+```
+- 앱에서 선택 항목(카메라·사진·알림)을 나중에 켜거나 끌 때도 같은 API에 그 항목만 보내면 된다.
+- 녹음 동의는 이 가입 동의(`recording_ai`)로 받는다 (§4). `recording_ai`를 철회하면 녹음 전 세션은 폐기되고, 녹음 중에는 철회할 수 없다 (409).
+

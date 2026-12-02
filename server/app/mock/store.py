@@ -17,7 +17,7 @@ import uuid
 import wave
 from datetime import datetime, timedelta, timezone
 
-from app.core import errors
+from app.core import errors, rules
 from app.mock import seed
 
 SPEAKER_LABELS = ["A", "B", "C", "D"]
@@ -58,6 +58,9 @@ class MockStore:
         self.groups: dict[str, dict] = {}
         self.members: dict[tuple[str, str], dict] = {}   # (group_id, user_id) → 멤버 정보
         self.sessions: dict[str, dict] = {}
+        self.invite_codes: dict[str, dict] = {}   # code → 초대 코드 정보
+        self.agreements: dict[tuple[str, str], dict] = {}   # (user_id, 항목) → 동의 기록
+        self.clock = lambda: datetime.now(timezone.utc)      # 테스트에서 시간을 바꿔 끼울 수 있게
         self.episodes: dict[str, dict] = {}
         self.styles = {s["key"]: dict(s, active=True) for s in seed.COMIC_STYLES}
         self._seed_demo_world()
@@ -151,6 +154,9 @@ class MockStore:
         if not m or m["status"] != "joined":
             raise errors.forbidden("모임 멤버만 볼 수 있어요.")
         return group
+
+    def _active_member_count(self, gid: str) -> int:
+        return sum(1 for (g, _), m in self.members.items() if g == gid and m["status"] in ("joined", "invited"))
 
     def _joined_ids(self, gid: str) -> list[str]:
         return [u for (g, u), m in self.members.items() if g == gid and m["status"] == "joined"]
@@ -335,6 +341,8 @@ class MockStore:
         for i in invitees:
             if not self._are_friends(uid, i):
                 raise errors.bad_request("친구만 초대할 수 있어요.")
+        if len(set(invitees) | {uid}) > rules.MAX_GROUP_MEMBERS:
+            raise errors.bad_request(f"모임은 최대 {rules.MAX_GROUP_MEMBERS}명까지 만들 수 있어요.")
         wanted = set(invitees) | {uid}
         duplicate_of = None
         for (g, u), m in self.members.items():
@@ -393,6 +401,8 @@ class MockStore:
             m = self.members.get((gid, i))
             if m and m["status"] in ("joined", "invited"):
                 continue
+            if self._active_member_count(gid) >= rules.MAX_GROUP_MEMBERS:
+                raise errors.conflict(f"모임은 최대 {rules.MAX_GROUP_MEMBERS}명이에요.", code="GROUP_FULL")
             self._add_member(gid, i, "invited", "member")
         return self.get_group(uid, gid)
 
@@ -471,12 +481,17 @@ class MockStore:
         if any(p not in joined for p in others):
             raise errors.bad_request("모임 멤버만 참여자로 고를 수 있어요.")
         sid = new_id()
-        participants = [{"user_id": uid, "consent_status": "agreed" if creator_consent else "pending",
-                         "consented_at": now() if creator_consent else None, "withdrawn_at": None}]
-        participants += [{"user_id": p, "consent_status": "pending", "consented_at": None, "withdrawn_at": None} for p in others]
+        # 녹음 동의는 가입 때 받는다(recording_ai). 동의해 둔 사람은 바로 '동의'로 시작하고,
+        # 동의 기록이 없는 사람만 세션별 동의를 기다린다.
+        def initial(p: str, agreed: bool) -> dict:
+            return {"user_id": p, "consent_status": "agreed" if agreed else "pending",
+                    "consented_at": now() if agreed else None, "withdrawn_at": None}
+        participants = [initial(uid, creator_consent or self._has_recording_consent(uid))]
+        participants += [initial(p, self._has_recording_consent(p)) for p in others]
+        status = "ready" if all(p["consent_status"] == "agreed" for p in participants) else "waiting_consent"
         self.sessions[sid] = {
             "id": sid, "group_id": gid, "created_by": uid, "created_at": now(),
-            "duration_limit_sec": None, "status": "waiting_consent", "participants": participants,
+            "duration_limit_sec": None, "status": status, "participants": participants,
             "recording": None, "started_at": None, "ended_at": None,
             "speakers": [], "candidates": [],
         }
@@ -778,6 +793,101 @@ class MockStore:
         eps.sort(key=lambda e: e["episode_no"], reverse=True)
         return [{"id": e["id"], "episode_no": e["episode_no"], "title": e["title"], "style_key": e["style_key"],
                  "created_at": e["saved_at"], "thumbnail_url": None} for e in eps]
+
+    # ------------------------------------------------------------------ 8. QR 초대 코드
+    def _invite_view(self, c: dict) -> dict:
+        return {"code": c["code"], "group_id": c["group_id"],
+                "join_url": rules.invite_join_url(c["group_id"], c["code"]), "expires_at": iso(c["expires_at"])}
+
+    def create_invite_code(self, uid: str, gid: str) -> dict:
+        """모임 멤버가 QR 초대 코드를 발급한다. 같은 모임의 이전 코드는 바로 못 쓰게 된다."""
+        self._require_member(gid, uid)
+        at = self.clock()
+        for c in self.invite_codes.values():
+            if c["group_id"] == gid and c["revoked_at"] is None:
+                c["revoked_at"] = at
+        code = rules.new_invite_code()
+        while code in self.invite_codes:
+            code = rules.new_invite_code()
+        self.invite_codes[code] = {"code": code, "group_id": gid, "created_by": uid, "created_at": at,
+                                   "expires_at": at + rules.INVITE_CODE_TTL, "revoked_at": None}
+        return self._invite_view(self.invite_codes[code])
+
+    def _valid_code(self, code: str) -> dict:
+        c = self.invite_codes.get((code or "").strip().upper())
+        if not c or c["revoked_at"] is not None or c["expires_at"] <= self.clock():
+            raise errors.not_found("만료됐거나 없는 초대 코드예요. 모임 멤버에게 새 QR을 받아 주세요.")
+        return c
+
+    def preview_invite(self, uid: str, code: str) -> dict:
+        c = self._valid_code(code)
+        g = self.groups[c["group_id"]]
+        m = self.members.get((c["group_id"], uid))
+        return {"group": {"id": g["id"], "name": g["name"], "member_count": len(self._joined_ids(g["id"]))},
+                "expires_at": iso(c["expires_at"]), "already_member": bool(m and m["status"] == "joined")}
+
+    def join_by_invite(self, uid: str, code: str) -> dict:
+        """초대 코드로 모임에 들어간다. 친구가 아니어도 된다 (QR을 직접 받은 사람)."""
+        self._user(uid)
+        c = self._valid_code(code)
+        gid = c["group_id"]
+        m = self.members.get((gid, uid))
+        if m and m["status"] == "joined":
+            return self.get_group(uid, gid)
+        if not (m and m["status"] == "invited") and self._active_member_count(gid) >= rules.MAX_GROUP_MEMBERS:
+            raise errors.conflict(f"모임은 최대 {rules.MAX_GROUP_MEMBERS}명이라 더 들어갈 수 없어요.", code="GROUP_FULL")
+        self._add_member(gid, uid, "joined", "member")
+        return self.get_group(uid, gid)
+
+    # ------------------------------------------------------------------ 9. 가입 약관 동의
+    def get_agreements(self, uid: str) -> dict:
+        self._user(uid)
+        items, version = [], None
+        for key, label, required in rules.AGREEMENT_ITEMS:
+            a = self.agreements.get((uid, key))
+            agreed = bool(a and a["agreed"])
+            if a:
+                version = a["version"]
+            items.append({"key": key, "label": label, "required": required, "agreed": agreed,
+                          "agreed_at": iso(a["agreed_at"]) if agreed else None})
+        return {"version": version, "items": items,
+                "all_required_agreed": all(i["agreed"] for i in items if i["required"])}
+
+    def _has_recording_consent(self, uid: str) -> bool:
+        a = self.agreements.get((uid, rules.RECORDING_CONSENT_ITEM))
+        return bool(a and a["agreed"])
+
+    def _withdraw_recording_consent(self, uid: str) -> None:
+        """녹음·AI 분석 동의를 철회하면, 아직 녹음 전인 세션의 동의도 철회하고 세션을 폐기한다.
+        녹음 중인 세션이 있으면 철회할 수 없다 (MVP 결정: 녹음 중 철회 불가)."""
+        mine = [(s, p) for s in self.sessions.values() for p in s["participants"] if p["user_id"] == uid]
+        if any(s["status"] == "recording" for s, _ in mine):
+            raise errors.conflict("녹음 중에는 녹음 동의를 철회할 수 없어요. 녹음이 끝난 뒤 다시 시도해 주세요.")
+        for s, p in mine:
+            if s["status"] in ("waiting_consent", "ready") and p["consent_status"] == "agreed":
+                p["consent_status"], p["withdrawn_at"] = "withdrawn", now()
+                self._discard(s)
+
+    def put_agreements(self, uid: str, version: str, items: dict[str, bool]) -> dict:
+        """동의·철회를 기록한다. 철회해도 기록(언제 동의했고 언제 철회했는지)은 남긴다."""
+        self._user(uid)
+        version = (version or "").strip()
+        if not 1 <= len(version) <= rules.MAX_TERMS_VERSION:
+            raise errors.bad_request("약관 버전을 보내 주세요.")
+        unknown = set(items) - rules.AGREEMENT_KEYS
+        if unknown:
+            raise errors.bad_request(f"알 수 없는 동의 항목: {', '.join(sorted(unknown))}")
+        if items.get(rules.RECORDING_CONSENT_ITEM) is False and self._has_recording_consent(uid):
+            self._withdraw_recording_consent(uid)
+        at = self.clock()
+        for key, agreed in items.items():
+            a = self.agreements.get((uid, key))
+            if agreed:
+                if not (a and a["agreed"] and a["version"] == version):
+                    self.agreements[(uid, key)] = {"agreed": True, "version": version, "agreed_at": at, "withdrawn_at": None}
+            elif a and a["agreed"]:
+                a["agreed"], a["withdrawn_at"] = False, at
+        return self.get_agreements(uid)
 
     # ------------------------------------------------------------------ 개발용 (APP_ENV=local/test 에서만 노출)
     def dev_simulate_consents(self, uid: str, sid: str) -> dict:

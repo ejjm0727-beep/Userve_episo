@@ -1,4 +1,4 @@
-"""DB 테이블 정의 (docs/erd.md v0.2 기준, 18개 테이블).
+"""DB 테이블 정의 (docs/erd.md 기준, 19개 테이블).
 
 원칙
 - 감정·취한 정도·심리 상태를 담는 컬럼은 두지 않는다. 음성 특징은 segment_observations 에 '관찰값'으로만.
@@ -312,6 +312,36 @@ class Panel(Base):
     edited_by_user: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
     episode: Mapped[Episode] = relationship(back_populates="panels")
+
+
+# ====================================================================== 초대 · 약관 동의
+class GroupInviteCode(Base):
+    """QR 초대 코드. 10분 뒤 만료, 새로 발급하면 이전 코드는 revoked."""
+
+    __tablename__ = "group_invite_codes"
+
+    code: Mapped[str] = mapped_column(String(12), primary_key=True)
+    group_id: Mapped[str] = fk("groups.id", nullable=False, index=True)
+    created_by: Mapped[str | None] = fk("users.id", ondelete="SET NULL")
+    created_at: Mapped[datetime] = created_at()
+    expires_at: Mapped[datetime] = mapped_column(TS, nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(TS)
+
+
+class UserAgreement(Base):
+    """가입 약관 동의 기록. 철회해도 행은 남기고 withdrawn_at 을 적는다."""
+
+    __tablename__ = "user_agreements"
+    __table_args__ = (
+        one_of("item", ("terms", "privacy", "recording_ai", "camera", "photo", "notification"), "item"),
+    )
+
+    user_id: Mapped[str] = fk("users.id", primary_key=True)
+    item: Mapped[str] = mapped_column(String(20), primary_key=True)
+    version: Mapped[str] = mapped_column(String(20), nullable=False)
+    agreed: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    agreed_at: Mapped[datetime] = mapped_column(TS, nullable=False)
+    withdrawn_at: Mapped[datetime | None] = mapped_column(TS)
 
 
 ALL_TABLES = sorted(Base.metadata.tables)
