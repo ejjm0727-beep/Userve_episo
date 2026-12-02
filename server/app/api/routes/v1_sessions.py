@@ -8,6 +8,8 @@ from fastapi import APIRouter, Depends, File, Form, Response, UploadFile
 from pydantic import BaseModel
 
 from app.api.deps import current_user, get_store
+from app.api.uploads import read_limited
+from app.core.files import MAX_RECORDING_BYTES
 from app.mock.store import MockStore
 
 router = APIRouter(prefix="/v1")
@@ -74,8 +76,8 @@ async def upload(
     uid: str = Depends(current_user),
     store: MockStore = Depends(get_store),
 ):
-    size = len(await file.read())   # 목업은 음성 내용을 저장하지 않는다
-    return store.upload_recording(uid, session_id, file.content_type or "", size, duration_ms)
+    data = await read_limited(file, MAX_RECORDING_BYTES, "녹음 파일은 200MB 이하만 올릴 수 있어요.")
+    return store.upload_recording(uid, session_id, file.content_type or "", data, duration_ms)
 
 
 @router.delete("/sessions/{session_id}/recording", tags=["4. 녹음·동의"], summary="녹음 원본 삭제 (참여자 누구나)")

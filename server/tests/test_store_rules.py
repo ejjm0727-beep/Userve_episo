@@ -62,9 +62,9 @@ def test_same_device_logs_back_in(store, me):
 
 def test_photo_requires_ai_reference_consent(store, me):
     with pytest.raises(ApiError) as e:
-        store.put_photo(me, "image/png", 100, ai_reference_consent=False)
+        store.put_photo(me, "image/png", b"\x89PNG", ai_reference_consent=False)
     assert e.value.status == 400
-    store.put_photo(me, "image/png", 100, ai_reference_consent=True)
+    store.put_photo(me, "image/png", b"\x89PNG", ai_reference_consent=True)
     assert store.get_me(me)["profile_completed"] is True
     store.delete_photo(me)
     assert store.get_me(me)["photo_url"] is None
@@ -100,7 +100,7 @@ def test_cannot_start_before_everyone_agrees(store, me):
 def test_upload_is_rejected_without_full_consent(store, me):
     s = make_session(store, me)
     with pytest.raises(ApiError) as e:
-        store.upload_recording(me, s["id"], "audio/m4a", 1000, 60_000)
+        store.upload_recording(me, s["id"], "audio/m4a", b"0" * 1000, 60_000)
     assert code_of(e) == "CONSENT_INCOMPLETE"
 
 
@@ -129,7 +129,7 @@ def full_flow_until_upload(store, me):
         store.consent(demo(who), s["id"], True)
     store.set_duration(me, s["id"], 300)
     store.start_recording(me, s["id"])
-    store.upload_recording(me, s["id"], "audio/m4a", 1000, 72_000)
+    store.upload_recording(me, s["id"], "audio/m4a", b"0" * 1000, 72_000)
     return s["id"]
 
 

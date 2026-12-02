@@ -23,10 +23,11 @@ from functools import wraps
 from sqlalchemy import Engine, delete, func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.core import errors, rules
+from app.core import errors, files, rules
 from app.db import models as m
 from app.db.base import Base
 from app.mock import seed
+from app.mock.store import check_photo, check_recording, photo_url
 
 SPEAKER_LABELS = ["A", "B", "C", "D"]
 VISIBILITIES = {"private", "group", "public"}
@@ -35,7 +36,6 @@ MAX_NAME = 12
 MAX_GROUP_NAME = 20
 MAX_DIALOGUE = 100
 MIN_DURATION_SEC, MAX_DURATION_SEC = 30, 3600
-NOT_STORED = "not-stored"  # 파일 저장소가 붙기 전까지 storage_key 자리표시
 
 
 def utcnow() -> datetime:
@@ -83,13 +83,14 @@ def transactional(fn):
 
 class SqlStore:
     def __init__(self, engine: Engine, *, secret_key: str, retention_days: int = 7,
-                 seed_demo: bool = False, create_tables: bool = False) -> None:
+                 seed_demo: bool = False, create_tables: bool = False, file_storage=None) -> None:
         if create_tables:  # 테스트용 (실제 DB는 alembic upgrade head)
             Base.metadata.create_all(engine)
         self._sessionmaker = sessionmaker(bind=engine, expire_on_commit=False)
         self._local = threading.local()
         self._secret = secret_key.encode()
         self.retention_days = retention_days
+        self.files = file_storage or files.MemoryFileStorage()
         self.seed_demo = seed_demo
         self.clock = utcnow  # 테스트에서 시간을 바꿔 끼울 수 있게
         self._ensure_base_data()
@@ -206,6 +207,23 @@ class SqlStore:
         return self.db.scalar(select(m.ProfilePhoto).where(
             m.ProfilePhoto.user_id == uid, m.ProfilePhoto.deleted_at.is_(None)))
 
+    def _photo_url(self, uid: str) -> str | None:
+        photo = self._photo(uid)
+        return photo_url(uid, photo.storage_key) if photo else None
+
+    def _drop_photo(self, uid: str, withdrawn: bool) -> None:
+        photo = self._photo(uid)
+        if photo:
+            self.files.delete(photo.storage_key)
+            photo.deleted_at = utcnow()
+            if withdrawn:
+                photo.withdrawn_at = photo.deleted_at
+
+    def _share_group(self, a: str, b: str) -> bool:
+        mine = select(m.GroupMember.group_id).where(m.GroupMember.user_id == a, m.GroupMember.status == "joined")
+        return self.db.scalar(select(func.count()).select_from(m.GroupMember).where(
+            m.GroupMember.user_id == b, m.GroupMember.status == "joined", m.GroupMember.group_id.in_(mine))) > 0
+
     # ------------------------------------------------------------------ 토큰 (서명 방식)
     def _sign(self, payload: str) -> str:
         return hmac.new(self._secret, payload.encode(), hashlib.sha256).hexdigest()[:32]
@@ -255,7 +273,7 @@ class SqlStore:
     def _me_view(self, u: m.User) -> dict:
         photo = self._photo(u.id)
         return {"id": u.id, "display_name": u.display_name, "handle": u.handle,
-                "photo_url": None if not photo else "mock://photo",
+                "photo_url": self._photo_url(u.id),
                 "profile_completed": bool(u.display_name and photo),
                 "notifications_enabled": u.notifications_enabled}
 
@@ -280,27 +298,34 @@ class SqlStore:
         return self._me_view(u)
 
     @transactional
-    def put_photo(self, uid: str, content_type: str, size: int, ai_reference_consent: bool) -> dict:
+    def put_photo(self, uid: str, content_type: str, data: bytes, ai_reference_consent: bool) -> dict:
         self._user(uid)
         if not ai_reference_consent:
             raise errors.bad_request("사진을 AI 참고 이미지로 쓰는 데 동의해야 올릴 수 있어요.")
-        if not (content_type or "").startswith("image/"):
-            raise errors.bad_request("이미지 파일만 올릴 수 있어요.")
-        if size <= 0:
-            raise errors.bad_request("빈 파일이에요.")
-        old = self._photo(uid)
-        if old:
-            old.deleted_at = utcnow()
-        ts = utcnow()
-        self.db.add(m.ProfilePhoto(user_id=uid, storage_key=NOT_STORED, ai_reference_consented_at=ts))
-        return {"photo_url": "mock://photo", "ai_reference_consented_at": iso(ts)}
+        check_photo(content_type, data)
+        key = files.photo_key(uid, content_type)
+        self._drop_photo(uid, withdrawn=False)
+        ts = utcnow().replace(microsecond=0)
+        self.db.add(m.ProfilePhoto(user_id=uid, storage_key=key, ai_reference_consented_at=ts))
+        self.db.flush()
+        self.files.put(key, data)   # DB 기록이 문제없을 때만 파일을 쓴다
+        return {"photo_url": photo_url(uid, key), "ai_reference_consented_at": iso(ts)}
 
     @transactional
     def delete_photo(self, uid: str) -> None:
         self._user(uid)
+        self._drop_photo(uid, withdrawn=True)
+
+    @transactional
+    def get_user_photo(self, viewer: str, uid: str) -> tuple[bytes, str]:
+        """본인, 친구, 같은 모임 멤버만 볼 수 있다. 볼 수 없으면 사진이 있는지도 알리지 않는다(404)."""
+        self._user(viewer)
         photo = self._photo(uid)
-        if photo:
-            photo.withdrawn_at = photo.deleted_at = utcnow()
+        allowed = viewer == uid or self._are_friends(viewer, uid) or self._share_group(viewer, uid)
+        data = self.files.get(photo.storage_key) if photo and allowed else None
+        if data is None:
+            raise errors.not_found("사진을 찾을 수 없어요.")
+        return data, files.image_type_for(photo.storage_key)
 
     @transactional
     def patch_me(self, uid: str, display_name: str | None, notifications_enabled: bool | None) -> dict:
@@ -315,13 +340,11 @@ class SqlStore:
     def delete_me(self, uid: str) -> None:
         u = self._user(uid)
         u.deleted_at = utcnow()
-        photo = self._photo(uid)
-        if photo:
-            photo.withdrawn_at = photo.deleted_at = utcnow()
+        self._drop_photo(uid, withdrawn=True)
         mine = select(m.SessionParticipant.session_id).where(m.SessionParticipant.user_id == uid)
         for rec in self.db.scalars(select(m.Recording).where(
                 m.Recording.session_id.in_(mine), m.Recording.deleted_at.is_(None))):
-            rec.deleted_at = utcnow()
+            self._drop_recording(rec)
 
     # ------------------------------------------------------------------ 2. 친구
     def _friend_view(self, viewer: str, uid: str) -> dict:
@@ -329,7 +352,7 @@ class SqlStore:
         nick = self.db.get(m.FriendNickname, (viewer, uid))
         return {"user_id": uid, "display_name": u.display_name, "handle": u.handle,
                 "nickname": nick.nickname if nick else None,
-                "photo_url": "mock://photo" if self._photo(uid) else None}
+                "photo_url": self._photo_url(uid)}
 
     @transactional
     def search_user(self, viewer: str, handle: str) -> dict:
@@ -625,11 +648,17 @@ class SqlStore:
         return [{"session_id": s.id, "group": self._group_summary(s.group_id),
                  "requested_by": self._name_for(uid, s.created_by), "created_at": iso(s.created_at)} for s in rows]
 
+    def _drop_recording(self, rec: m.Recording | None, at: datetime | None = None) -> bool:
+        """녹음 원본 파일을 지우고 삭제 시각을 남긴다. 지웠으면 True."""
+        if rec is None or rec.deleted_at is not None:
+            return False
+        self.files.delete(rec.storage_key)
+        rec.deleted_at = at or utcnow()
+        return True
+
     def _discard(self, s: m.RecordingSession) -> None:
         s.status = "discarded"
-        rec = self._recording(s.id)
-        if rec and rec.deleted_at is None:
-            rec.deleted_at = utcnow()
+        self._drop_recording(self._recording(s.id))
 
     @transactional
     def consent(self, uid: str, sid: str, agree: bool) -> dict:
@@ -681,29 +710,28 @@ class SqlStore:
         return self._session_view(uid, s)
 
     @transactional
-    def upload_recording(self, uid: str, sid: str, content_type: str, size: int, duration_ms: int | None) -> dict:
+    def upload_recording(self, uid: str, sid: str, content_type: str, data: bytes, duration_ms: int | None) -> dict:
         s = self._session(uid, sid)
         if not self._all_agreed(s):
             raise errors.consent_incomplete()
         if s.status != "recording":
             raise errors.conflict("녹음 중인 세션에만 파일을 올릴 수 있어요.")
-        if not (content_type or "").startswith("audio/"):
-            raise errors.bad_request("음성 파일만 올릴 수 있어요.")
-        if size <= 0:
-            raise errors.bad_request("빈 파일이에요.")
+        check_recording(content_type, data)
+        key = files.recording_key(sid, content_type)
         limit_ms = s.duration_limit_sec * 1000
-        self.db.add(m.Recording(session_id=sid, storage_key=NOT_STORED, content_type=content_type[:50],
-                                size_bytes=size, duration_ms=min(duration_ms or limit_ms, limit_ms)))
+        self.db.add(m.Recording(session_id=sid, storage_key=key, content_type=files.base_type(content_type),
+                                size_bytes=len(data), duration_ms=min(duration_ms or limit_ms, limit_ms)))
         s.status, s.ended_at = "uploaded", utcnow()
+        self.db.flush()
+        self.files.put(key, data)   # DB 기록이 문제없을 때만 파일을 쓴다
         return self._session_view(uid, s)
 
     @transactional
     def delete_recording(self, uid: str, sid: str) -> dict:
         s = self._session(uid, sid)
         rec = self._recording(sid)
-        if rec is None or rec.deleted_at is not None:
+        if not self._drop_recording(rec):
             raise errors.not_found("삭제할 녹음 원본이 없어요.")
-        rec.deleted_at = utcnow()
         if s.status in ("uploaded", "analyzing"):
             s.status = "discarded"
         return self._session_view(uid, s)
@@ -748,8 +776,7 @@ class SqlStore:
         count = 0
         for rec in rows:
             if aware(rec.delete_after).astimezone(timezone.utc).replace(tzinfo=None) <= cutoff:
-                rec.deleted_at = at
-                count += 1
+                count += self._drop_recording(rec, at)
         return count
 
     # ------------------------------------------------------------------ 5. 화자 · 장면 후보

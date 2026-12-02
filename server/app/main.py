@@ -38,9 +38,12 @@ def make_store(settings) -> Store:
 
         if settings.app_env not in DEV_ENVS and settings.secret_key == "dev-only-change-me":
             raise RuntimeError("배포 환경에서는 SECRET_KEY 를 반드시 설정해야 합니다 (.env)")
+        from app.core.files import LocalFileStorage
+
         return SqlStore(get_engine(), secret_key=settings.secret_key,
                         retention_days=settings.recording_retention_days,
-                        seed_demo=settings.app_env in DEV_ENVS)
+                        seed_demo=settings.app_env in DEV_ENVS,
+                        file_storage=LocalFileStorage(settings.storage_dir))
     if settings.store != "mock":
         raise RuntimeError(f"STORE 는 mock 또는 db 여야 합니다: {settings.store!r}")
     return MockStore(retention_days=settings.recording_retention_days)
@@ -61,7 +64,7 @@ def create_app(store: Store | None = None) -> FastAPI:
 
     where = "MySQL 에 저장됩니다" if settings.store == "db" else "메모리에만 있고 서버를 다시 켜면 처음 상태로 돌아갑니다"
     app = FastAPI(title="episo API", version="0.1.0", lifespan=lifespan,
-                  description=f"저장소: {settings.store} — 데이터는 {where}. 분석·웹툰 생성은 아직 예시 결과입니다.")
+                  description=f"저장소: {settings.store} — 데이터는 {where}. 녹음·사진 파일은 STORE=db 면 STORAGE_DIR 폴더, mock 이면 메모리에 둡니다. 분석·웹툰 생성은 아직 예시 결과입니다.")
     app.state.store = store
 
     @app.exception_handler(ApiError)

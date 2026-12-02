@@ -40,7 +40,8 @@
 | POST | `/v1/auth/device` | 스플래시 | 기기 ID로 계정 발급 또는 재로그인 → 토큰 |
 | GET | `/v1/me` | 스플래시·설정 | 내 정보. `profile_completed=false`면 프로필 만들기로 |
 | PUT | `/v1/me/profile` | 프로필 만들기 | 이름(최대 12자) 저장, 처음이면 `handle` 자동 생성 |
-| PUT | `/v1/me/photo` | 프로필 만들기 | 사진 업로드. **`ai_reference_consent=true` 필수** |
+| PUT | `/v1/me/photo` | 프로필 만들기 | 사진 업로드 (JPG·PNG·WEBP, 10MB 이하). **`ai_reference_consent=true` 필수**. 새로 올리면 예전 사진 파일은 지운다 |
+| GET | `/v1/users/{id}/photo` | 친구·모임·프로필 | 사진 파일 받기. **본인·친구·같은 모임 멤버만** (아니면 404). `photo_url`이 이 주소다 |
 | DELETE | `/v1/me/photo` | 설정 (추가 예정) | 사진 삭제 + AI 참고 동의 철회 |
 | PATCH | `/v1/me` | 설정 | 이름 변경, 알림 켜기·끄기 |
 | DELETE | `/v1/me` | 설정 (추가 예정) | 탈퇴. 사진·녹음 원본 삭제, 회차의 내 정보 익명 처리 (세부 [추후 협의]) |
@@ -55,7 +56,7 @@ POST /v1/auth/device
 GET /v1/me
 → 200 {
   "id": "…", "display_name": "정하은", "handle": "@haeun.ep",
-  "photo_url": "https://… (짧은 시간만 유효한 주소)", "profile_completed": true,
+  "photo_url": "/v1/users/…/photo?v=3f9a1c2e", "profile_completed": true,
   "notifications_enabled": true
 }
 ```
@@ -64,8 +65,10 @@ GET /v1/me
 PUT /v1/me/photo   (multipart)
   file=<이미지>, ai_reference_consent=true
 → 200 { "photo_url": "…", "ai_reference_consented_at": "2026-11-25T06:30:00Z" }
-→ 400 VALIDATION_ERROR  (동의 체크 없이 올린 경우)
+→ 400 VALIDATION_ERROR  (동의 체크 없이 올린 경우, JPG·PNG·WEBP가 아닌 경우)
+→ 413 FILE_TOO_LARGE    (10MB 초과)
 ```
+- `photo_url`은 서버 주소 뒤에 붙이는 경로다. 받을 때도 로그인 토큰(`Authorization`)을 붙인다. 사진을 바꾸면 `v` 값이 바뀌므로 앱은 주소가 같으면 캐시를 써도 된다.
 
 ## 2. 친구
 
@@ -156,8 +159,8 @@ uploaded ──analyze──▶ analyzing ──▶ analyzed   (실패 시 faile
 | POST | `/v1/sessions/{id}/consent/withdraw` | 녹음 확인 등 (추가 예정) | 본인 동의 철회 (녹음 중 불가) |
 | PATCH | `/v1/sessions/{id}` | 녹음 시간 | `{ "duration_limit_sec": 300 }` |
 | POST | `/v1/sessions/{id}/start` | 녹음 | 녹음 시작 기록. 전원 동의가 아니면 409 |
-| PUT | `/v1/sessions/{id}/recording` | 녹음 마치기 | 녹음 파일 업로드 (multipart `file`) → `uploaded` |
-| DELETE | `/v1/sessions/{id}/recording` | 녹음 확인 (추가 예정) | **원본 삭제**. 참여자 누구나 요청 가능 |
+| PUT | `/v1/sessions/{id}/recording` | 녹음 마치기 | 녹음 파일 업로드 (multipart `file`, **m4a(AAC) 권장**, mp3·wav·aac·ogg·flac·webm도 받음, 200MB 이하, 넘으면 413) → `uploaded`. 서버 비공개 저장소에 저장 |
+| DELETE | `/v1/sessions/{id}/recording` | 녹음 확인 (추가 예정) | **원본 삭제** (파일까지 바로 지움). 참여자 누구나 요청 가능 |
 | POST | `/v1/sessions/{id}/discard` | 녹음 확인 "다시 녹음" | 세션 폐기 + 원본 삭제 |
 | POST | `/v1/sessions/{id}/analyze` | 녹음 확인 → 분석 중 | `202` 분석 시작 |
 
@@ -280,7 +283,7 @@ GET /v1/groups/{id}/episodes →
 ## 9. 구현 순서 (서버)
 1. **목업 API**: 위 응답 형식 그대로 `data.dart`와 같은 예시 데이터를 돌려준다 → 프론트 연결 테스트용
 2. 녹음 세션·동의 규칙(§4)을 테스트와 함께 구현
-3. 파일 업로드·삭제 (녹음 원본, 프로필 사진)
+3. 파일 업로드·삭제 (녹음 원본, 프로필 사진) — 완료. 1안: 서버 폴더(`STORAGE_DIR`) 저장, 클라우드 저장소는 [추후 협의]
 4. DB 연결 (1안 MySQL 8)
 5. AI 모듈 연결 (도헌) → 분석·장면 후보·웹툰 생성을 실제 결과로 교체
 
