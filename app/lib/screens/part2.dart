@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import '../data.dart';
 import '../icons.dart';
-import '../state.dart';
 import '../theme.dart';
 import '../widgets.dart';
 import '../dialogs.dart';

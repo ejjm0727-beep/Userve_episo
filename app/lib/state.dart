@@ -66,10 +66,10 @@ class AppState extends ChangeNotifier {
   }
   bool aiError = false;
 
-  Timer? _splash, _rec, _play, _auto, _toast;
+  Timer? _rec, _play, _auto, _toast;
 
   AppState() {
-    _splash = Timer(const Duration(milliseconds: 1800), () async {
+    Timer(const Duration(milliseconds: 1800), () async {
       final p = await SharedPreferences.getInstance();
       final s = p.getString('episo-profile');
       if (s != null && s.isNotEmpty) {

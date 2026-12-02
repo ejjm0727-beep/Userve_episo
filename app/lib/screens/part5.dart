@@ -9,7 +9,6 @@ import 'part1.dart';
 import 'part4.dart';
 
 const _covers = ['blue-hills', 'pink-hills', 'star-meadow'];
-const _tones = ['blue', 'pink', 'yellow'];
 
 class SavedScreen extends StatelessWidget {
   const SavedScreen({super.key});

@@ -2,7 +2,6 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../data.dart';
 import '../icons.dart';
-import '../state.dart';
 import '../theme.dart';
 import '../widgets.dart';
 import 'part1.dart';
