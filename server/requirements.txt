@@ -2,6 +2,8 @@ fastapi
 uvicorn[standard]
 pydantic-settings
 python-multipart
+# AI 서버 호출 (app/ai/client.py)
+httpx
 # DB (MySQL 8)
 sqlalchemy>=2.0
 pymysql[rsa]

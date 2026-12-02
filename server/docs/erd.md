@@ -155,6 +155,8 @@ erDiagram
         string status "waiting_consent | ready | recording | uploaded | analyzing | analyzed | failed | discarded"
         datetime started_at
         datetime ended_at
+        string ai_recording_id "AI 서버 쪽 녹음 id"
+        string analysis_error "분석 실패 시 앱 문구"
     }
     session_participants {
         uuid session_id PK
@@ -178,6 +180,7 @@ erDiagram
         string label "A | B | C | D"
         uuid user_id FK "사용자가 지정, 비어 있을 수 있음"
         string sample_text "목소리 연결 화면의 예시 대사"
+        int ai_index "AI 서버의 화자 번호"
     }
     transcript_segments {
         uuid id PK
@@ -202,6 +205,7 @@ erDiagram
         string title
         string quote
         string rationale "추천 근거 (모델 추정)"
+        string observed_features "관찰된 특징 이름 JSON (웃음·박수 등)"
         string source "ai"
         string model_version
     }

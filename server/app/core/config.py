@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     # 앱은 AI 서버를 직접 부르지 않는다 (앱 → 백엔드 → AI). 팀 키는 .env 에만 (커밋 금지)
     ai_base_url: str = "https://ai.episo.net"
     ai_team_key: str = ""
+    # mock = AI 서버를 부르지 않고 예시 분석 결과 (기본, 테스트·CI), remote = 실제 AI 서버 호출
+    ai_mode: str = "mock"
 
 
 @lru_cache

@@ -165,6 +165,9 @@ class RecordingSession(Base):
     created_at: Mapped[datetime] = created_at()
     started_at: Mapped[datetime | None] = mapped_column(TS)
     ended_at: Mapped[datetime | None] = mapped_column(TS)
+    # AI 서버 쪽 녹음 id (분석·웹툰·삭제 요청에 씀). 분석 실패 시 앱에 보일 문구
+    ai_recording_id: Mapped[str | None] = mapped_column(String(40))
+    analysis_error: Mapped[str | None] = mapped_column(String(200))
 
     participants: Mapped[list[SessionParticipant]] = relationship(back_populates="session", cascade="all, delete-orphan")
 
@@ -212,6 +215,7 @@ class Speaker(Base):
     label: Mapped[str] = mapped_column(String(1), nullable=False)
     user_id: Mapped[str | None] = fk("users.id", ondelete="SET NULL")
     sample_text: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+    ai_index: Mapped[int | None] = mapped_column(Integer)   # AI 서버의 화자 번호 (목소리 샘플·화자 연결 주소)
 
 
 class TranscriptSegment(Base):
@@ -251,6 +255,8 @@ class SceneCandidate(Base):
     title: Mapped[str] = mapped_column(String(60), nullable=False)
     quote: Mapped[str] = mapped_column(Text, nullable=False)
     rationale: Mapped[str] = mapped_column(Text, nullable=False)
+    # 관찰된 특징 이름 (웃음·박수·감탄사·음높이·발화 속도) JSON 목록. 판단 값이 아니라 관찰한 것만
+    observed_features: Mapped[str | None] = mapped_column(String(255))
     source: Mapped[str] = mapped_column(String(20), default="ai", nullable=False)
     model_version: Mapped[str] = mapped_column(String(50), nullable=False)
 

@@ -163,7 +163,7 @@ uploaded ──analyze──▶ analyzing ──▶ analyzed   (실패 시 faile
 | PUT | `/v1/sessions/{id}/recording` | 녹음 마치기 | 녹음 파일 업로드 (multipart `file`, **m4a(AAC) 권장**, mp3·wav·aac·ogg·flac·webm도 받음, 90MB 이하(Cloudflare 100MB 상한 대비, 1시간 m4a ≈ 58MB), 넘으면 413) → `uploaded`. 서버 비공개 저장소에 저장 |
 | DELETE | `/v1/sessions/{id}/recording` | 녹음 확인 (추가 예정) | **원본 삭제** (파일까지 바로 지움). 참여자 누구나 요청 가능 |
 | POST | `/v1/sessions/{id}/discard` | 녹음 확인 "다시 녹음" | 세션 폐기 + 원본 삭제 |
-| POST | `/v1/sessions/{id}/analyze` | 녹음 확인 → 분석 중 | `202` 분석 시작 |
+| POST | `/v1/sessions/{id}/analyze` | 녹음 확인 → 분석 중 | `202` 분석 시작. AI 연결 시 `analyzing`을 바로 돌려주고 서버가 뒤에서 AI 서버에 녹음을 보내 분석한다 (10분 녹음 약 1~2분). `failed` 세션도 다시 부를 수 있다 |
 
 ```json
 GET /v1/sessions/{id} →
@@ -173,16 +173,17 @@ GET /v1/sessions/{id} →
     { "user_id": "…", "display_name": "박소연", "consent_status": "pending" },
     { "user_id": "…", "display_name": "김민지", "consent_status": "agreed" }
   ],
-  "all_agreed": false }
+  "all_agreed": false, "analysis_error": null }
 ```
+- `analysis_error`: `status`가 `failed`일 때 앱에 보여 줄 문구 (예: "AI 서버에 연결하지 못했어요. 잠시 뒤 다시 시도해 주세요."). AI 내부 오류 내용은 넣지 않는다.
 
 ## 5. 분석 결과 · 목소리 연결 · 장면 후보
 
 | 메서드 | 경로 | 화면 | 설명 |
 |---|---|---|---|
-| GET | `/v1/sessions/{id}` | 분석 중 | `status`가 `analyzed`가 되면 다음 화면으로 |
+| GET | `/v1/sessions/{id}` | 분석 중 | **2~3초마다** 조회. `analyzed`면 다음 화면, `failed`면 `analysis_error`를 보여 주고 다시 시도(`POST /analyze`) |
 | GET | `/v1/sessions/{id}/speakers` | 목소리 연결 | 화자 A~D, 예시 대사, 현재 연결된 사람 |
-| GET | `/v1/sessions/{id}/speakers/{label}/sample` | 목소리 연결 ▶ | 화자별 짧은 음성 샘플. **세션 참여자만** 들을 수 있다 |
+| GET | `/v1/sessions/{id}/speakers/{label}/sample` | 목소리 연결 ▶ | 화자별 짧은 음성 샘플(wav 4~10초, AI 서버에서 받아 전달). **세션 참여자만** 들을 수 있다. 원본이 지워졌으면 404, AI 서버가 꺼져 있으면 503 `AI_UNAVAILABLE` |
 | PUT | `/v1/sessions/{id}/speakers` | 목소리 연결 | 연결 저장. 모든 화자에 서로 다른 참여자를 지정해야 함 |
 | GET | `/v1/sessions/{id}/candidates` | 장면 고르기 | 장면 후보 (시간 구간 + 추천 근거) |
 
@@ -205,10 +206,13 @@ GET /v1/sessions/{id}/candidates →
     "title": "비 오는 날의 우산 작전",
     "quote": "“분명 셋이 들어갈 수 있다며?”\n“마음만은 가능했지.”",
     "rationale": "서로 젖으면서도 웃음을 멈추지 못한 순간이라 추천했어요.",
-    "rationale_kind": "estimate" }
+    "rationale_kind": "estimate",
+    "observed_features": ["웃음", "박수"] }
 ] }
 ```
 > `rationale_kind: "estimate"`는 이 근거가 **모델의 추정**임을 뜻한다. 앱에서 "AI 추천" 같은 표시로 구분할 수 있다.
+> `observed_features`는 그 구간에서 **관찰된 특징** 이름(웃음·박수·감탄사·음높이·발화 속도)이다. 감정·취한 정도 같은 판단 값이 아니다.
+> AI 연결 시 후보는 3~4개 (AI 서버 기준). `quote`는 AI가 고른 대사 앞 2줄.
 
 ## 6. 그림체 · 웹툰 생성 · 수정
 

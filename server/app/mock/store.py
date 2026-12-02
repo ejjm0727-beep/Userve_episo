@@ -28,6 +28,20 @@ def photo_url(uid: str, key: str) -> str:
     return f"/v1/users/{uid}/photo?v={key.rsplit('-', 1)[-1].split('.')[0]}"
 
 
+def fetch_ai_sample(ai, rid: str, index: int) -> bytes:
+    """AI 서버에서 화자 목소리 샘플을 받는다. 앱에는 백엔드를 거쳐 세션 참여자에게만 준다."""
+    from app.ai.client import AiError, AiUnavailable
+    try:
+        data = ai.speaker_sample(rid, index)
+    except AiUnavailable:
+        raise errors.ApiError(503, "AI_UNAVAILABLE", "AI 서버에 연결하지 못했어요. 잠시 뒤 다시 시도해 주세요.") from None
+    except AiError:
+        data = None
+    if data is None:
+        raise errors.not_found("녹음 원본이 삭제되어 샘플을 들을 수 없어요.")
+    return data
+
+
 def check_photo(content_type: str, data: bytes) -> None:
     if files.base_type(content_type) not in files.IMAGE_TYPES:
         raise errors.bad_request("JPG·PNG·WEBP 이미지만 올릴 수 있어요.")
@@ -73,6 +87,7 @@ class MockStore:
     def __init__(self, retention_days: int = RECORDING_RETENTION_DAYS, file_storage=None) -> None:
         self.retention_days = retention_days
         self.files = file_storage or files.MemoryFileStorage()
+        self.ai = None             # AI 서버 연결 (app/ai/client.py). None 이면 예시 분석 결과를 바로 만든다
         self.users: dict[str, dict] = {}
         self.devices: dict[str, str] = {}          # device_id → user_id
         self.tokens: dict[str, str] = {}           # access_token → user_id
@@ -517,6 +532,7 @@ class MockStore:
                 "duration_ms": rec["duration_ms"], "uploaded_at": rec["uploaded_at"],
                 "delete_after": rec.get("delete_after")},
             "started_at": s["started_at"], "ended_at": s["ended_at"],
+            "analysis_error": s.get("analysis_error"),
         }
 
     def create_session(self, uid: str, gid: str, participant_ids: list[str], creator_consent: bool) -> dict:
@@ -542,7 +558,7 @@ class MockStore:
             "id": sid, "group_id": gid, "created_by": uid, "created_at": now(),
             "duration_limit_sec": None, "status": status, "participants": participants,
             "recording": None, "started_at": None, "ended_at": None,
-            "speakers": [], "candidates": [],
+            "speakers": [], "candidates": [], "ai_recording_id": None, "analysis_error": None,
         }
         return self._session_view(uid, self.sessions[sid])
 
@@ -653,22 +669,63 @@ class MockStore:
         return self._session_view(uid, s)
 
     def analyze(self, uid: str, sid: str) -> dict:
-        """목업: 바로 analyzed 로 바꾸고 예시 화자·장면 후보를 만든다 (실제로는 AI 모듈 호출)."""
+        """분석 시작. AI 가 연결돼 있으면 analyzing 으로 두고 app/ai/runner.py 가 뒤에서 진행한다.
+        연결이 없으면(개발·테스트) 예시 화자·장면 후보로 바로 analyzed."""
         s = self._session(uid, sid)
         if s["status"] not in ("uploaded", "failed"):
             raise errors.conflict("녹음 업로드가 끝난 세션만 분석할 수 있어요.")
         if not s["recording"] or s["recording"]["deleted_at"]:
             raise errors.conflict("녹음 원본이 없어 분석할 수 없어요.")
+        s["analysis_error"], s["ai_recording_id"] = None, None
+        if self.ai is not None:
+            s["status"] = "analyzing"
+            return self._session_view(uid, s)
         labels = SPEAKER_LABELS[: len(s["participants"])]
-        s["speakers"] = [{"label": lb, "sample_text": seed.SPEAKER_SAMPLES[i], "user_id": None} for i, lb in enumerate(labels)]
-        s["candidates"] = [
-            dict(c, id=new_id(), rank=i + 1, source="ai", rationale_kind="estimate", model_version=seed.MOCK_MODEL_VERSION)
-            for i, c in enumerate(seed.SCENE_CANDIDATES)
-        ]
+        speakers = [{"label": lb, "ai_index": i + 1, "sample_text": seed.SPEAKER_SAMPLES[i]} for i, lb in enumerate(labels)]
+        candidates = [dict(c, rank=i + 1, observed_features=[]) for i, c in enumerate(seed.SCENE_CANDIDATES)]
+        self._save_analysis(s, speakers, candidates, seed.MOCK_MODEL_VERSION)
+        return self._session_view(uid, s)
+
+    def _save_analysis(self, s: dict, speakers: list[dict], candidates: list[dict], model: str) -> None:
+        s["speakers"] = [dict(sp, user_id=None) for sp in speakers]
+        s["candidates"] = [dict(c, id=new_id(), source="ai", rationale_kind="estimate", model_version=model)
+                           for c in candidates]
         s["status"] = "analyzed"
         # 분석이 끝난 시점부터 보관 기간을 센다. 기간이 지나면 purge_expired_recordings 가 원본을 지운다.
         s["recording"]["delete_after"] = iso(datetime.now(timezone.utc) + timedelta(days=self.retention_days))
-        return self._session_view(uid, s)
+
+    # ---- AI 분석 진행용 (app/ai/runner.py 가 부른다. 사용자 권한 확인 없음 — API 로 열지 않는다)
+    def ai_job(self, sid: str) -> dict | None:
+        """analyzing 이고 원본이 있는 세션만. 아니면 None (폐기·완료됨)."""
+        s = self.sessions.get(sid)
+        rec = s and s["recording"]
+        if not s or s["status"] != "analyzing" or not rec or rec["deleted_at"]:
+            return None
+        return {"ai_recording_id": s["ai_recording_id"], "storage_key": rec["key"],
+                "content_type": rec["content_type"], "filename": "recording" + rec["key"][rec["key"].rfind("."):],
+                "num_speakers": len(s["participants"]), "title": self.groups[s["group_id"]]["name"]}
+
+    def analyzing_session_ids(self) -> list[str]:
+        return [sid for sid, s in self.sessions.items() if s["status"] == "analyzing"]
+
+    def set_ai_recording_id(self, sid: str, rid: str) -> bool:
+        if self.ai_job(sid) is None:
+            return False
+        self.sessions[sid]["ai_recording_id"] = rid
+        return True
+
+    def complete_analysis(self, sid: str, result: dict) -> bool:
+        if self.ai_job(sid) is None:
+            return False
+        self._save_analysis(self.sessions[sid], result["speakers"], result["candidates"], result["model"])
+        return True
+
+    def fail_analysis(self, sid: str, message: str) -> bool:
+        s = self.sessions.get(sid)
+        if not s or s["status"] != "analyzing":
+            return False
+        s["status"], s["analysis_error"], s["ai_recording_id"] = "failed", message, None
+        return True
 
     def purge_expired_recordings(self, at: datetime | None = None) -> int:
         """보관 기간이 지난 녹음 원본을 삭제하고, 지운 개수를 돌려준다 (주기 작업에서 호출)."""
@@ -688,15 +745,18 @@ class MockStore:
         return s
 
     def get_speakers(self, uid: str, sid: str) -> list[dict]:
-        return [dict(sp) for sp in self._analyzed(uid, sid)["speakers"]]
+        return [{k: sp[k] for k in ("label", "sample_text", "user_id")} for sp in self._analyzed(uid, sid)["speakers"]]
 
     def speaker_sample(self, uid: str, sid: str, label: str) -> bytes:
-        """목업: 1초짜리 무음 WAV. 세션 참여자만 받을 수 있다."""
+        """세션 참여자만 받을 수 있다. AI 로 분석했으면 AI 서버의 샘플, 아니면 1초짜리 무음 WAV."""
         s = self._analyzed(uid, sid)
-        if label not in {sp["label"] for sp in s["speakers"]}:
+        sp = next((sp for sp in s["speakers"] if sp["label"] == label), None)
+        if sp is None:
             raise errors.not_found("화자를 찾을 수 없어요.")
         if not s["recording"] or s["recording"]["deleted_at"]:
             raise errors.not_found("녹음 원본이 삭제되어 샘플을 들을 수 없어요.")
+        if s["ai_recording_id"] and self.ai is not None:
+            return fetch_ai_sample(self.ai, s["ai_recording_id"], sp["ai_index"])
         buf = io.BytesIO()
         with wave.open(buf, "wb") as w:
             w.setnchannels(1)
@@ -720,7 +780,7 @@ class MockStore:
         return self.get_speakers(uid, sid)
 
     def get_candidates(self, uid: str, sid: str) -> list[dict]:
-        keep = ("id", "rank", "start_ms", "end_ms", "title", "quote", "rationale", "rationale_kind")
+        keep = ("id", "rank", "start_ms", "end_ms", "title", "quote", "rationale", "rationale_kind", "observed_features")
         return [{k: c[k] for k in keep} for c in self._analyzed(uid, sid)["candidates"]]
 
     # ------------------------------------------------------------------ 6. 그림체 · 웹툰

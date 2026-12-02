@@ -94,6 +94,12 @@ SECRET_KEY=아무거나-긴-무작위-문자열
 
 `.env` 에 `AI_BASE_URL=https://ai.episo.net`, `AI_TEAM_KEY=<팀 키>` 를 넣는다. 팀 키는 AI 담당에게 개인적으로 받고, Gemini·OpenAI 키는 백엔드에 넣지 않는다.
 
+### 실제 AI 로 분석하기 (AI_MODE=remote)
+
+- `AI_MODE=mock`(기본): AI 서버를 부르지 않고 예시 분석 결과를 바로 돌려준다 (테스트·CI).
+- `AI_MODE=remote`: `POST /analyze` 하면 서버가 뒤에서 녹음을 AI 서버에 보내고, 몇 초마다 상태를 확인해 화자·장면 후보를 저장한다 (`app/ai/`). 서버를 껐다 켜도 분석 중이던 세션을 이어서 확인한다.
+- 연결 확인: `python -m app.ai.check` (그림체 목록이 나오면 OK), `python -m app.ai.check 녹음.m4a 2` (실제 분석, 끝나면 AI 쪽 녹음을 지움. 마지막 숫자는 화자 수)
+
 > MySQL에서 직접 SQL을 쓸 때 `groups`, `rank`, `key` 는 예약어라 백틱으로 감싼다: ``SELECT * FROM `groups`;``
 
 ## 지금 단계: 목업 API

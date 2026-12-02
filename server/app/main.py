@@ -49,23 +49,47 @@ def make_store(settings) -> Store:
     return MockStore(retention_days=settings.recording_retention_days)
 
 
-def create_app(store: Store | None = None) -> FastAPI:
+def make_ai(settings):
+    """설정 AI_MODE 에 따라 AI 서버 연결을 만든다. mock 이면 None (예시 분석 결과)."""
+    if settings.ai_mode == "mock":
+        return None
+    if settings.ai_mode != "remote":
+        raise RuntimeError(f"AI_MODE 는 mock 또는 remote 여야 합니다: {settings.ai_mode!r}")
+    from app.ai.client import HttpAiClient
+
+    return HttpAiClient(settings.ai_base_url, settings.ai_team_key)
+
+
+def create_app(store: Store | None = None, ai=None, runner=None) -> FastAPI:
     settings = get_settings()
     store = store or make_store(settings)
+    ai = ai or make_ai(settings)
+    if ai is not None:
+        from app.ai.runner import AnalysisRunner
+
+        store.ai = ai
+        runner = runner or AnalysisRunner(store, ai)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         task = None
         if settings.purge_interval_sec > 0:
             task = asyncio.create_task(purge_loop(store, settings.purge_interval_sec))
+        if runner is not None:
+            resumed = await asyncio.to_thread(runner.resume)
+            if resumed:
+                log.info("분석 중이던 세션 %d개를 이어서 확인", resumed)
         yield
         if task:
             task.cancel()
+        if runner is not None:
+            runner.shutdown()
 
     where = "MySQL 에 저장됩니다" if settings.store == "db" else "메모리에만 있고 서버를 다시 켜면 처음 상태로 돌아갑니다"
     app = FastAPI(title="episo API", version="0.1.0", lifespan=lifespan,
-                  description=f"저장소: {settings.store} — 데이터는 {where}. 녹음·사진 파일은 STORE=db 면 STORAGE_DIR 폴더, mock 이면 메모리에 둡니다. 분석·웹툰 생성은 아직 예시 결과입니다.")
+                  description=f"저장소: {settings.store} — 데이터는 {where}. 녹음·사진 파일은 STORE=db 면 STORAGE_DIR 폴더, mock 이면 메모리에 둡니다. 분석: {'AI 서버(' + settings.ai_base_url + ')' if ai else '예시 결과(AI_MODE=mock)'}. 웹툰 생성은 아직 예시 결과입니다.")
     app.state.store = store
+    app.state.ai_runner = runner
 
     @app.exception_handler(ApiError)
     async def api_error_handler(_: Request, exc: ApiError):

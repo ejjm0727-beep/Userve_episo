@@ -13,6 +13,7 @@ import base64
 import hashlib
 import hmac
 import io
+import json
 import threading
 import time
 import uuid
@@ -27,7 +28,7 @@ from app.core import errors, files, rules
 from app.db import models as m
 from app.db.base import Base
 from app.mock import seed
-from app.mock.store import check_photo, check_recording, photo_url
+from app.mock.store import check_photo, check_recording, fetch_ai_sample, photo_url
 
 SPEAKER_LABELS = ["A", "B", "C", "D"]
 VISIBILITIES = {"private", "group", "public"}
@@ -91,6 +92,7 @@ class SqlStore:
         self._secret = secret_key.encode()
         self.retention_days = retention_days
         self.files = file_storage or files.MemoryFileStorage()
+        self.ai = None   # AI 서버 연결 (app/ai/client.py). None 이면 예시 분석 결과를 바로 만든다
         self.seed_demo = seed_demo
         self.clock = utcnow  # 테스트에서 시간을 바꿔 끼울 수 있게
         self._ensure_base_data()
@@ -608,6 +610,7 @@ class SqlStore:
                 "duration_ms": rec.duration_ms, "uploaded_at": iso(rec.uploaded_at),
                 "delete_after": iso(rec.delete_after)},
             "started_at": iso(s.started_at), "ended_at": iso(s.ended_at),
+            "analysis_error": s.analysis_error,
         }
 
     @transactional
@@ -748,25 +751,86 @@ class SqlStore:
 
     @transactional
     def analyze(self, uid: str, sid: str) -> dict:
-        """목업 분석: 바로 analyzed 로 바꾸고 예시 화자·장면 후보를 저장한다 (AI 모듈 연결 전)."""
+        """분석 시작. AI 가 연결돼 있으면 analyzing 으로 두고 app/ai/runner.py 가 뒤에서 진행한다.
+        연결이 없으면(개발·테스트) 예시 화자·장면 후보로 바로 analyzed."""
         s = self._session(uid, sid)
         if s.status not in ("uploaded", "failed"):
             raise errors.conflict("녹음 업로드가 끝난 세션만 분석할 수 있어요.")
         rec = self._recording(sid)
         if rec is None or rec.deleted_at is not None:
             raise errors.conflict("녹음 원본이 없어 분석할 수 없어요.")
-        self.db.execute(delete(m.Speaker).where(m.Speaker.session_id == sid))
-        self.db.execute(delete(m.SceneCandidate).where(m.SceneCandidate.session_id == sid))
-        for i, label in enumerate(SPEAKER_LABELS[: len(s.participants)]):
-            self.db.add(m.Speaker(session_id=sid, label=label, sample_text=seed.SPEAKER_SAMPLES[i]))
-        for i, c in enumerate(seed.SCENE_CANDIDATES):
-            self.db.add(m.SceneCandidate(session_id=sid, rank=i + 1, start_ms=c["start_ms"], end_ms=c["end_ms"],
+        s.analysis_error, s.ai_recording_id = None, None
+        if self.ai is not None:
+            s.status = "analyzing"
+            return self._session_view(uid, s)
+        speakers = [{"label": lb, "ai_index": i + 1, "sample_text": seed.SPEAKER_SAMPLES[i]}
+                    for i, lb in enumerate(SPEAKER_LABELS[: len(s.participants)])]
+        candidates = [dict(c, rank=i + 1, observed_features=[]) for i, c in enumerate(seed.SCENE_CANDIDATES)]
+        self._save_analysis(s, rec, speakers, candidates, seed.MOCK_MODEL_VERSION)
+        return self._session_view(uid, s)
+
+    def _save_analysis(self, s: m.RecordingSession, rec: m.Recording, speakers: list[dict],
+                       candidates: list[dict], model: str) -> None:
+        self.db.execute(delete(m.Speaker).where(m.Speaker.session_id == s.id))
+        self.db.execute(delete(m.SceneCandidate).where(m.SceneCandidate.session_id == s.id))
+        for sp in speakers:
+            self.db.add(m.Speaker(session_id=s.id, label=sp["label"], ai_index=sp["ai_index"],
+                                  sample_text=sp["sample_text"]))
+        for c in candidates:
+            self.db.add(m.SceneCandidate(session_id=s.id, rank=c["rank"], start_ms=c["start_ms"], end_ms=c["end_ms"],
                                          title=c["title"], quote=c["quote"], rationale=c["rationale"],
-                                         source="ai", model_version=seed.MOCK_MODEL_VERSION))
+                                         observed_features=json.dumps(c["observed_features"], ensure_ascii=False),
+                                         source="ai", model_version=model))
         s.status = "analyzed"
         # 초 단위로 맞춘다 (MySQL DATETIME 은 소수점 초를 반올림해서, 응답과 어긋나지 않게)
         rec.delete_after = (utcnow() + timedelta(days=self.retention_days)).replace(microsecond=0)
-        return self._session_view(uid, s)
+
+    # ---- AI 분석 진행용 (app/ai/runner.py 가 부른다. 사용자 권한 확인 없음 — API 로 열지 않는다)
+    def _ai_job_rows(self, sid: str):
+        s = self.db.get(m.RecordingSession, sid)
+        rec = self._recording(sid) if s else None
+        if s is None or s.status != "analyzing" or rec is None or rec.deleted_at is not None:
+            return None, None
+        return s, rec
+
+    @transactional
+    def ai_job(self, sid: str) -> dict | None:
+        s, rec = self._ai_job_rows(sid)
+        if s is None:
+            return None
+        group = self.db.get(m.Group, s.group_id)
+        return {"ai_recording_id": s.ai_recording_id, "storage_key": rec.storage_key,
+                "content_type": rec.content_type,
+                "filename": "recording" + rec.storage_key[rec.storage_key.rfind("."):],
+                "num_speakers": len(s.participants), "title": group.name if group else ""}
+
+    @transactional
+    def analyzing_session_ids(self) -> list[str]:
+        return list(self.db.scalars(select(m.RecordingSession.id).where(m.RecordingSession.status == "analyzing")))
+
+    @transactional
+    def set_ai_recording_id(self, sid: str, rid: str) -> bool:
+        s, _ = self._ai_job_rows(sid)
+        if s is None:
+            return False
+        s.ai_recording_id = rid
+        return True
+
+    @transactional
+    def complete_analysis(self, sid: str, result: dict) -> bool:
+        s, rec = self._ai_job_rows(sid)
+        if s is None:
+            return False
+        self._save_analysis(s, rec, result["speakers"], result["candidates"], result["model"])
+        return True
+
+    @transactional
+    def fail_analysis(self, sid: str, message: str) -> bool:
+        s = self.db.get(m.RecordingSession, sid)
+        if s is None or s.status != "analyzing":
+            return False
+        s.status, s.analysis_error, s.ai_recording_id = "failed", message[:200], None
+        return True
 
     @transactional
     def purge_expired_recordings(self, at: datetime | None = None) -> int:
@@ -800,14 +864,12 @@ class SqlStore:
         self._analyzed(uid, sid)
         return [self._speaker_view(sp) for sp in self._speakers(sid)]
 
-    @transactional
     def speaker_sample(self, uid: str, sid: str, label: str) -> bytes:
-        self._analyzed(uid, sid)
-        if label not in {sp.label for sp in self._speakers(sid)}:
-            raise errors.not_found("화자를 찾을 수 없어요.")
-        rec = self._recording(sid)
-        if rec is None or rec.deleted_at is not None:
-            raise errors.not_found("녹음 원본이 삭제되어 샘플을 들을 수 없어요.")
+        """세션 참여자만 받을 수 있다. AI 로 분석했으면 AI 서버의 샘플, 아니면 1초짜리 무음 WAV.
+        AI 서버 호출은 DB 작업이 끝난 뒤에 한다 (DB 연결을 붙잡고 기다리지 않게)."""
+        rid, index = self._speaker_sample_ref(uid, sid, label)
+        if rid and self.ai is not None:
+            return fetch_ai_sample(self.ai, rid, index)
         buf = io.BytesIO()
         with wave.open(buf, "wb") as w:
             w.setnchannels(1)
@@ -815,6 +877,17 @@ class SqlStore:
             w.setframerate(8000)
             w.writeframes(b"\x00\x00" * 8000)
         return buf.getvalue()
+
+    @transactional
+    def _speaker_sample_ref(self, uid: str, sid: str, label: str) -> tuple[str | None, int | None]:
+        s = self._analyzed(uid, sid)
+        sp = next((sp for sp in self._speakers(sid) if sp.label == label), None)
+        if sp is None:
+            raise errors.not_found("화자를 찾을 수 없어요.")
+        rec = self._recording(sid)
+        if rec is None or rec.deleted_at is not None:
+            raise errors.not_found("녹음 원본이 삭제되어 샘플을 들을 수 없어요.")
+        return s.ai_recording_id, sp.ai_index
 
     @transactional
     def assign_speakers(self, uid: str, sid: str, assignments: dict[str, str]) -> list[dict]:
@@ -839,7 +912,8 @@ class SqlStore:
                                .order_by(m.SceneCandidate.rank))
         return [{"id": c.id, "rank": c.rank, "start_ms": c.start_ms, "end_ms": c.end_ms, "title": c.title,
                  "quote": c.quote, "rationale": c.rationale,
-                 "rationale_kind": "estimate" if c.source == "ai" else "user"} for c in rows]
+                 "rationale_kind": "estimate" if c.source == "ai" else "user",
+                 "observed_features": json.loads(c.observed_features) if c.observed_features else []} for c in rows]
 
     # ------------------------------------------------------------------ 6. 그림체 · 웹툰
     @transactional
