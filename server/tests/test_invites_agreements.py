@@ -116,12 +116,15 @@ def test_create_group_over_four_rejected(store, me):
 def test_agreements_start_empty(store, me):
     a = store.get_agreements(me)
     assert a["version"] is None and a["all_required_agreed"] is False
-    assert [i["key"] for i in a["items"]] == ["terms", "privacy", "recording_ai", "camera", "photo", "notification"]
-    assert [i["required"] for i in a["items"]] == [True, True, True, False, False, False]
+    assert [i["key"] for i in a["items"]] == ["terms", "privacy", "recording_ai", "photo_ai", "camera", "photo",
+                                              "notification"]
+    assert [i["required"] for i in a["items"]] == [True, True, True, True, False, False, False]
+    assert "OpenAI" in a["items"][3]["description"]
 
 
 def test_agree_and_withdraw(store, me):
-    a = store.put_agreements(me, "2026-12", {"terms": True, "privacy": True, "recording_ai": True, "camera": True})
+    a = store.put_agreements(me, "2026-12", {"terms": True, "privacy": True, "recording_ai": True, "photo_ai": True,
+                                       "camera": True})
     assert a["all_required_agreed"] is True and a["version"] == "2026-12"
     by_key = {i["key"]: i for i in a["items"]}
     assert by_key["camera"]["agreed"] and by_key["camera"]["agreed_at"]
@@ -168,13 +171,14 @@ def test_http_invite_and_agreements(monkeypatch):
     assert bad.status_code == 404 and bad.json()["error"]["code"] == "NOT_FOUND"
 
     put = c.put("/v1/me/agreements", headers=guest,
-                json={"version": "2026-12", "items": {"terms": True, "privacy": True, "recording_ai": True}})
+                json={"version": "2026-12", "items": {"terms": True, "privacy": True, "recording_ai": True,
+                                                      "photo_ai": True}})
     assert put.status_code == 200 and put.json()["all_required_agreed"] is True
     assert c.get("/v1/me/agreements", headers=guest).json()["version"] == "2026-12"
 
 
 # ---------------------------------------------------------------- 가입 때 받은 녹음 동의로 세션 시작
-ALL_REQUIRED = {"terms": True, "privacy": True, "recording_ai": True}
+ALL_REQUIRED = {"terms": True, "privacy": True, "recording_ai": True, "photo_ai": True}
 
 
 def joined_group_with_guest(store, me):

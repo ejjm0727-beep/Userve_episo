@@ -32,6 +32,11 @@ def conflict(message: str, code: str = "INVALID_STATE") -> ApiError:
     return ApiError(409, code, message)
 
 
+def photo_consent_required() -> ApiError:
+    return ApiError(409, "PHOTO_AI_CONSENT_REQUIRED",
+                    "프로필 사진을 웹툰 AI 참고 이미지로 쓰는 데 동의해야 사진을 올릴 수 있어요. (약관 동의)")
+
+
 def consent_incomplete() -> ApiError:
     return ApiError(409, "CONSENT_INCOMPLETE", "참여자 전원이 동의해야 녹음을 시작할 수 있어요.")
 

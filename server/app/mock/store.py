@@ -238,15 +238,17 @@ class MockStore:
             u["handle"] = f"@user.{uid[:6]}"
         return self.get_me(uid)
 
-    def put_photo(self, uid: str, content_type: str, data: bytes, ai_reference_consent: bool) -> dict:
+    def put_photo(self, uid: str, content_type: str, data: bytes) -> dict:
+        """가입 약관의 '프로필 사진 AI 참고'(photo_ai)에 동의한 사람만 올릴 수 있다."""
         self._user(uid)
-        if not ai_reference_consent:
-            raise errors.bad_request("사진을 AI 참고 이미지로 쓰는 데 동의해야 올릴 수 있어요.")
+        consent = self.agreements.get((uid, rules.PHOTO_CONSENT_ITEM))
+        if not (consent and consent["agreed"]):
+            raise errors.photo_consent_required()
         check_photo(content_type, data)
         key = files.photo_key(uid, content_type)
         self.files.put(key, data)
         self._drop_photo(uid)
-        ts = now()
+        ts = iso(consent["agreed_at"])
         self.photos[uid] = {"key": key, "size": len(data), "ai_reference_consented_at": ts}
         return {"photo_url": self._photo_url(uid), "ai_reference_consented_at": ts}
 
@@ -900,7 +902,8 @@ class MockStore:
             agreed = bool(a and a["agreed"])
             if a:
                 version = a["version"]
-            items.append({"key": key, "label": label, "required": required, "agreed": agreed,
+            items.append({"key": key, "label": label, "description": rules.AGREEMENT_DESCRIPTIONS[key],
+                          "required": required, "agreed": agreed,
                           "agreed_at": iso(a["agreed_at"]) if agreed else None})
         return {"version": version, "items": items,
                 "all_required_agreed": all(i["agreed"] for i in items if i["required"])}
@@ -931,6 +934,8 @@ class MockStore:
             raise errors.bad_request(f"알 수 없는 동의 항목: {', '.join(sorted(unknown))}")
         if items.get(rules.RECORDING_CONSENT_ITEM) is False and self._has_recording_consent(uid):
             self._withdraw_recording_consent(uid)
+        if items.get(rules.PHOTO_CONSENT_ITEM) is False:
+            self._drop_photo(uid)   # 사진 AI 참고 동의를 철회하면 사진도 지운다
         at = self.clock()
         for key, agreed in items.items():
             a = self.agreements.get((uid, key))

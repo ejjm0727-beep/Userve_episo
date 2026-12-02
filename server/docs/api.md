@@ -40,9 +40,9 @@
 | POST | `/v1/auth/device` | 스플래시 | 기기 ID로 계정 발급 또는 재로그인 → 토큰 |
 | GET | `/v1/me` | 스플래시·설정 | 내 정보. `profile_completed=false`면 프로필 만들기로 |
 | PUT | `/v1/me/profile` | 프로필 만들기 | 이름(최대 12자) 저장, 처음이면 `handle` 자동 생성 |
-| PUT | `/v1/me/photo` | 프로필 만들기 | 사진 업로드 (JPG·PNG·WEBP, 10MB 이하). **`ai_reference_consent=true` 필수**. 새로 올리면 예전 사진 파일은 지운다 |
+| PUT | `/v1/me/photo` | 프로필 만들기 | 사진 업로드 (JPG·PNG·WEBP, 10MB 이하). **가입 약관 `photo_ai` 동의 필요** (§12). 새로 올리면 예전 사진 파일은 지운다 |
 | GET | `/v1/users/{id}/photo` | 친구·모임·프로필 | 사진 파일 받기. **본인·친구·같은 모임 멤버만** (아니면 404). `photo_url`이 이 주소다 |
-| DELETE | `/v1/me/photo` | 설정 (추가 예정) | 사진 삭제 + AI 참고 동의 철회 |
+| DELETE | `/v1/me/photo` | 설정 (추가 예정) | 사진 삭제 (AI 참고 동의 철회는 `PUT /v1/me/agreements`에 `photo_ai: false`) |
 | PATCH | `/v1/me` | 설정 | 이름 변경, 알림 켜기·끄기 |
 | DELETE | `/v1/me` | 설정 (추가 예정) | 탈퇴. 사진·녹음 원본 삭제, 회차의 내 정보 익명 처리 (세부 [추후 협의]) |
 
@@ -63,9 +63,10 @@ GET /v1/me
 
 ```http
 PUT /v1/me/photo   (multipart)
-  file=<이미지>, ai_reference_consent=true
+  file=<이미지>
 → 200 { "photo_url": "…", "ai_reference_consented_at": "2026-11-25T06:30:00Z" }
-→ 400 VALIDATION_ERROR  (동의 체크 없이 올린 경우, JPG·PNG·WEBP가 아닌 경우)
+→ 409 PHOTO_AI_CONSENT_REQUIRED  (가입 약관 photo_ai 동의 전)
+→ 400 VALIDATION_ERROR  (JPG·PNG·WEBP가 아닌 경우)
 → 413 FILE_TOO_LARGE    (10MB 초과)
 ```
 - `photo_url`은 서버 주소 뒤에 붙이는 경로다. 받을 때도 로그인 토큰(`Authorization`)을 붙인다. 사진을 바꾸면 `v` 값이 바뀌므로 앱은 주소가 같으면 캐시를 써도 된다.
@@ -331,21 +332,23 @@ GET /v1/invites/K7Q2MXRA →
 | `terms` | 서비스이용약관 | ✅ |
 | `privacy` | 개인정보 수집·이용 | ✅ |
 | `recording_ai` | 대화 녹음 및 AI 분석 | ✅ |
+| `photo_ai` | 프로필 사진 AI 참고 — 웹툰 캐릭터를 그릴 때 얼굴 참고 이미지로 사용 (그림 AI(OpenAI)로 전송) | ✅ |
 | `camera` | 카메라 | 선택 |
 | `photo` | 사진 | 선택 |
 | `notification` | 알림 | 선택 |
 
 | 메서드 | 경로 | 설명 |
 |---|---|---|
-| GET | `/v1/me/agreements` | 내 동의 상태 (`all_required_agreed` 로 필수 3개 완료 여부) |
+| GET | `/v1/me/agreements` | 내 동의 상태 (`all_required_agreed` 로 필수 4개 완료 여부). 항목마다 앱에 보일 `label`·`description`이 온다 |
 | PUT | `/v1/me/agreements` | 동의·철회 기록. **보낸 항목만** 바뀐다. `false` = 철회 |
 
 ```json
 PUT /v1/me/agreements
-{ "version": "2026-12", "items": { "terms": true, "privacy": true, "recording_ai": true, "camera": false } }
+{ "version": "2026-12", "items": { "terms": true, "privacy": true, "recording_ai": true, "photo_ai": true, "camera": false } }
 → { "version": "2026-12", "all_required_agreed": true,
-    "items": [ { "key": "terms", "label": "서비스이용약관", "required": true, "agreed": true, "agreed_at": "…" }, … ] }
+    "items": [ { "key": "terms", "label": "서비스이용약관", "description": "", "required": true, "agreed": true, "agreed_at": "…" }, … ] }
 ```
 - 앱에서 선택 항목(카메라·사진·알림)을 나중에 켜거나 끌 때도 같은 API에 그 항목만 보내면 된다.
+- 프로필 사진 AI 참고 동의는 `photo_ai`로 받는다 (팀 결정, 2026-12-02). 동의가 없으면 `PUT /v1/me/photo`가 409 `PHOTO_AI_CONSENT_REQUIRED`. `photo_ai`를 철회하면 올려 둔 사진도 지운다.
 - 녹음 동의는 이 가입 동의(`recording_ai`)로 받는다 (§4). `recording_ai`를 철회하면 녹음 전 세션은 폐기되고, 녹음 중에는 철회할 수 없다 (409).
 

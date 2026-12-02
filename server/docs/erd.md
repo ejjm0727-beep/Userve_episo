@@ -271,7 +271,7 @@ erDiagram
 
 ### 초대 · 약관 동의 (2026-12-02 추가)
 - **group_invite_codes**: QR 초대 코드. `code`(8자리, 기본키), `group_id`, `created_by`, `created_at`, `expires_at`(발급 + 10분), `revoked_at`(새 코드 발급 시). 모임은 최대 4명.
-- **user_agreements**: 가입 약관 동의. (`user_id`, `item`) 기본키, `version`, `agreed`, `agreed_at`, `withdrawn_at`. 항목: `terms`·`privacy`·`recording_ai`(필수), `camera`·`photo`·`notification`(선택). 철회해도 행을 남긴다.
+- **user_agreements**: 가입 약관 동의. (`user_id`, `item`) 기본키, `version`, `agreed`, `agreed_at`, `withdrawn_at`. 항목: `terms`·`privacy`·`recording_ai`·`photo_ai`(필수), `camera`·`photo`·`notification`(선택). `photo_ai` 동의 시각이 `profile_photos.ai_reference_consented_at`에 들어간다. 철회해도 행을 남긴다.
 
 ## 4. 화면 ↔ 테이블
 

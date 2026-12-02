@@ -333,7 +333,7 @@ class UserAgreement(Base):
 
     __tablename__ = "user_agreements"
     __table_args__ = (
-        one_of("item", ("terms", "privacy", "recording_ai", "camera", "photo", "notification"), "item"),
+        one_of("item", ("terms", "privacy", "recording_ai", "photo_ai", "camera", "photo", "notification"), "item"),
     )
 
     user_id: Mapped[str] = fk("users.id", primary_key=True)
