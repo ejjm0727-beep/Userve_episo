@@ -36,7 +36,7 @@ server/
     core/errors.py     오류 형식 {"error": {"code", "message"}}
     mock/seed.py       목업 예시 데이터 (앱 data.dart 와 같은 내용)
     mock/store.py      메모리 저장소 + 규칙 (STORE=mock)
-    db/models.py       DB 테이블 정의 (17개, docs/erd.md 기준)
+    db/models.py       DB 테이블 정의 (19개, docs/erd.md 기준)
     db/session.py      DB 연결 (DATABASE_URL)
     db/store.py        MySQL 저장소 (STORE=db) — mock/store.py 와 같은 메서드·같은 규칙
   migrations/          Alembic 테이블 생성·변경 스크립트
@@ -66,7 +66,7 @@ FLUSH PRIVILEGES;
 
 테이블 만들기·확인:
 ```bash
-alembic upgrade head               # 테이블 17개 + 기본 그림체 3종 생성
+alembic upgrade head               # 테이블 19개 + 기본 그림체 3종 생성
 uvicorn app.main:app --reload      # http://127.0.0.1:8000/health/db → {"db":"ok"}
 ```
 

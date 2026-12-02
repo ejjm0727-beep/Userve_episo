@@ -23,7 +23,7 @@ from functools import wraps
 from sqlalchemy import Engine, delete, func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.core import errors
+from app.core import errors, rules
 from app.db import models as m
 from app.db.base import Base
 from app.mock import seed
@@ -91,6 +91,7 @@ class SqlStore:
         self._secret = secret_key.encode()
         self.retention_days = retention_days
         self.seed_demo = seed_demo
+        self.clock = utcnow  # 테스트에서 시간을 바꿔 끼울 수 있게
         self._ensure_base_data()
 
     @property
@@ -192,6 +193,10 @@ class SqlStore:
         if row is None or row.status != "joined":
             raise errors.forbidden("모임 멤버만 볼 수 있어요.")
         return g
+
+    def _active_member_count(self, gid: str) -> int:
+        return self.db.scalar(select(func.count()).select_from(m.GroupMember).where(
+            m.GroupMember.group_id == gid, m.GroupMember.status.in_(("joined", "invited"))))
 
     def _joined_ids(self, gid: str) -> list[str]:
         return list(self.db.scalars(select(m.GroupMember.user_id).where(
@@ -444,6 +449,8 @@ class SqlStore:
         for i in invitees:
             if not self._are_friends(uid, i):
                 raise errors.bad_request("친구만 초대할 수 있어요.")
+        if len(set(invitees) | {uid}) > rules.MAX_GROUP_MEMBERS:
+            raise errors.bad_request(f"모임은 최대 {rules.MAX_GROUP_MEMBERS}명까지 만들 수 있어요.")
         wanted = set(invitees) | {uid}
         duplicate_of = None
         for g in self._my_group_ids(uid):
@@ -505,6 +512,8 @@ class SqlStore:
             row = self.db.get(m.GroupMember, (gid, i))
             if row and row.status in ("joined", "invited"):
                 continue
+            if self._active_member_count(gid) >= rules.MAX_GROUP_MEMBERS:
+                raise errors.conflict(f"모임은 최대 {rules.MAX_GROUP_MEMBERS}명이에요.", code="GROUP_FULL")
             self._add_member(gid, i, "invited", "member")
         return self.get_group(uid, gid)
 
@@ -927,6 +936,93 @@ class SqlStore:
         rows = self.db.scalars(self._saved_episodes(gid).order_by(m.Episode.episode_no.desc()))
         return [{"id": e.id, "episode_no": e.episode_no, "title": e.title, "style_key": e.style_key,
                  "created_at": iso(e.saved_at), "thumbnail_url": None} for e in rows]
+
+    # ------------------------------------------------------------------ 8. QR 초대 코드
+    @staticmethod
+    def _invite_view(c: m.GroupInviteCode) -> dict:
+        return {"code": c.code, "group_id": c.group_id,
+                "join_url": rules.invite_join_url(c.group_id, c.code), "expires_at": iso(c.expires_at)}
+
+    @transactional
+    def create_invite_code(self, uid: str, gid: str) -> dict:
+        self._require_member(gid, uid)
+        at = self.clock().replace(microsecond=0)
+        for c in self.db.scalars(select(m.GroupInviteCode).where(
+                m.GroupInviteCode.group_id == gid, m.GroupInviteCode.revoked_at.is_(None))):
+            c.revoked_at = at
+        code = rules.new_invite_code()
+        while self.db.get(m.GroupInviteCode, code) is not None:
+            code = rules.new_invite_code()
+        c = m.GroupInviteCode(code=code, group_id=gid, created_by=uid, created_at=at,
+                              expires_at=at + rules.INVITE_CODE_TTL)
+        self.db.add(c)
+        self.db.flush()
+        return self._invite_view(c)
+
+    def _valid_code(self, code: str) -> m.GroupInviteCode:
+        c = self.db.get(m.GroupInviteCode, (code or "").strip().upper())
+        if c is None or c.revoked_at is not None or aware(c.expires_at) <= self.clock():
+            raise errors.not_found("만료됐거나 없는 초대 코드예요. 모임 멤버에게 새 QR을 받아 주세요.")
+        return c
+
+    @transactional
+    def preview_invite(self, uid: str, code: str) -> dict:
+        c = self._valid_code(code)
+        g = self.db.get(m.Group, c.group_id)
+        row = self.db.get(m.GroupMember, (g.id, uid))
+        return {"group": {"id": g.id, "name": g.name, "member_count": len(self._joined_ids(g.id))},
+                "expires_at": iso(c.expires_at), "already_member": bool(row and row.status == "joined")}
+
+    @transactional
+    def join_by_invite(self, uid: str, code: str) -> dict:
+        self._user(uid)
+        c = self._valid_code(code)
+        gid = c.group_id
+        row = self.db.get(m.GroupMember, (gid, uid))
+        if row and row.status == "joined":
+            return self.get_group(uid, gid)
+        if not (row and row.status == "invited") and self._active_member_count(gid) >= rules.MAX_GROUP_MEMBERS:
+            raise errors.conflict(f"모임은 최대 {rules.MAX_GROUP_MEMBERS}명이라 더 들어갈 수 없어요.", code="GROUP_FULL")
+        self._add_member(gid, uid, "joined", "member")
+        return self.get_group(uid, gid)
+
+    # ------------------------------------------------------------------ 9. 가입 약관 동의
+    @transactional
+    def get_agreements(self, uid: str) -> dict:
+        self._user(uid)
+        rows = {a.item: a for a in self.db.scalars(select(m.UserAgreement).where(m.UserAgreement.user_id == uid))}
+        items, version = [], None
+        for key, label, required in rules.AGREEMENT_ITEMS:
+            a = rows.get(key)
+            agreed = bool(a and a.agreed)
+            if a:
+                version = a.version
+            items.append({"key": key, "label": label, "required": required, "agreed": agreed,
+                          "agreed_at": iso(a.agreed_at) if agreed else None})
+        return {"version": version, "items": items,
+                "all_required_agreed": all(i["agreed"] for i in items if i["required"])}
+
+    @transactional
+    def put_agreements(self, uid: str, version: str, items: dict[str, bool]) -> dict:
+        self._user(uid)
+        version = (version or "").strip()
+        if not 1 <= len(version) <= rules.MAX_TERMS_VERSION:
+            raise errors.bad_request("약관 버전을 보내 주세요.")
+        unknown = set(items) - rules.AGREEMENT_KEYS
+        if unknown:
+            raise errors.bad_request(f"알 수 없는 동의 항목: {', '.join(sorted(unknown))}")
+        at = self.clock().replace(microsecond=0)
+        for key, agreed in items.items():
+            a = self.db.get(m.UserAgreement, (uid, key))
+            if agreed:
+                if a is None:
+                    self.db.add(m.UserAgreement(user_id=uid, item=key, version=version, agreed=True, agreed_at=at))
+                elif not (a.agreed and a.version == version):
+                    a.agreed, a.version, a.agreed_at, a.withdrawn_at = True, version, at, None
+            elif a is not None and a.agreed:
+                a.agreed, a.withdrawn_at = False, at
+        self.db.flush()
+        return self.get_agreements(uid)
 
     # ------------------------------------------------------------------ 개발용 (APP_ENV=local/test 에서만 노출)
     @transactional
