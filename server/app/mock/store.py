@@ -687,7 +687,7 @@ class MockStore:
         return self._session_view(uid, s)
 
     def _save_analysis(self, s: dict, speakers: list[dict], candidates: list[dict], model: str) -> None:
-        s["speakers"] = [dict(sp, user_id=None) for sp in speakers]
+        s["speakers"] = [dict(sp, user_id=None, ai_synced_at=None) for sp in speakers]
         s["candidates"] = [dict(c, id=new_id(), source="ai", rationale_kind="estimate", model_version=model)
                            for c in candidates]
         s["status"] = "analyzed"
@@ -776,8 +776,39 @@ class MockStore:
         if len(set(assignments.values())) != len(assignments):
             raise errors.bad_request("한 사람을 두 화자에 연결할 수 없어요.")
         for sp in s["speakers"]:
-            sp["user_id"] = assignments[sp["label"]]
+            if sp["user_id"] != assignments[sp["label"]]:
+                sp["user_id"], sp["ai_synced_at"] = assignments[sp["label"]], None   # AI 서버에 다시 보내야 함
         return self.get_speakers(uid, sid)
+
+    # ---- AI 화자 연결용 (app/ai/runner.py 가 부른다. API 로 열지 않는다)
+    def ai_speaker_job(self, sid: str) -> dict | None:
+        """AI 서버에 아직 보내지 않은 화자 연결. 보낼 게 없으면 None.
+        사진은 지금도 '프로필 사진 AI 참고'(photo_ai)에 동의한 사람 것만 넣는다."""
+        s = self.sessions.get(sid)
+        if not s or s["status"] != "analyzed" or not s["ai_recording_id"]:
+            return None
+        todo = []
+        for sp in s["speakers"]:
+            if sp["user_id"] and not sp.get("ai_synced_at"):
+                photo = self.photos.get(sp["user_id"])
+                consent = self.agreements.get((sp["user_id"], rules.PHOTO_CONSENT_ITEM))
+                todo.append({"label": sp["label"], "ai_index": sp["ai_index"], "user_id": sp["user_id"],
+                             "name": self.users[sp["user_id"]]["display_name"] or sp["label"],
+                             "photo_key": photo["key"] if photo and consent and consent["agreed"] else None})
+        return {"ai_recording_id": s["ai_recording_id"], "speakers": todo} if todo else None
+
+    def mark_speaker_synced(self, sid: str, label: str, user_id: str) -> bool:
+        """보내는 사이 연결이 바뀌었으면 표시하지 않는다 (다음 번에 다시 보냄)."""
+        s = self.sessions.get(sid)
+        sp = next((sp for sp in (s or {}).get("speakers", []) if sp["label"] == label), None)
+        if not sp or sp["user_id"] != user_id:
+            return False
+        sp["ai_synced_at"] = now()
+        return True
+
+    def speakers_synced(self, sid: str) -> bool:
+        s = self.sessions.get(sid)
+        return bool(s) and all(sp["user_id"] and sp.get("ai_synced_at") for sp in s["speakers"])
 
     def get_candidates(self, uid: str, sid: str) -> list[dict]:
         keep = ("id", "rank", "start_ms", "end_ms", "title", "quote", "rationale", "rationale_kind", "observed_features")

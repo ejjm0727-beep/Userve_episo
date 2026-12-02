@@ -216,6 +216,7 @@ class Speaker(Base):
     user_id: Mapped[str | None] = fk("users.id", ondelete="SET NULL")
     sample_text: Mapped[str] = mapped_column(String(200), default="", nullable=False)
     ai_index: Mapped[int | None] = mapped_column(Integer)   # AI 서버의 화자 번호 (목소리 샘플·화자 연결 주소)
+    ai_synced_at: Mapped[datetime | None] = mapped_column(TS)  # 연결한 사람(이름·사진)을 AI 서버에 보낸 시각
 
 
 class TranscriptSegment(Base):

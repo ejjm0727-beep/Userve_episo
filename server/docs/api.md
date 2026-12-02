@@ -184,7 +184,7 @@ GET /v1/sessions/{id} →
 | GET | `/v1/sessions/{id}` | 분석 중 | **2~3초마다** 조회. `analyzed`면 다음 화면, `failed`면 `analysis_error`를 보여 주고 다시 시도(`POST /analyze`) |
 | GET | `/v1/sessions/{id}/speakers` | 목소리 연결 | 화자 A~D, 예시 대사, 현재 연결된 사람 |
 | GET | `/v1/sessions/{id}/speakers/{label}/sample` | 목소리 연결 ▶ | 화자별 짧은 음성 샘플(wav 4~10초, AI 서버에서 받아 전달). **세션 참여자만** 들을 수 있다. 원본이 지워졌으면 404, AI 서버가 꺼져 있으면 503 `AI_UNAVAILABLE` |
-| PUT | `/v1/sessions/{id}/speakers` | 목소리 연결 | 연결 저장. 모든 화자에 서로 다른 참여자를 지정해야 함 |
+| PUT | `/v1/sessions/{id}/speakers` | 목소리 연결 | 연결 저장. 모든 화자에 서로 다른 참여자를 지정해야 함. AI 연결 시 서버가 뒤에서 화자마다 **이름과 프로필 사진**(가입 약관 `photo_ai` 동의자만)을 AI 서버에 보낸다 (웹툰 인물 참고용). 바뀐 화자만 다시 보낸다 |
 | GET | `/v1/sessions/{id}/candidates` | 장면 고르기 | 장면 후보 (시간 구간 + 추천 근거) |
 
 ```json
