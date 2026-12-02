@@ -32,4 +32,6 @@ AGREEMENT_ITEMS = [
 ]
 AGREEMENT_KEYS = {k for k, _, _ in AGREEMENT_ITEMS}
 REQUIRED_AGREEMENTS = {k for k, _, req in AGREEMENT_ITEMS if req}
+# 녹음 동의는 가입 때 이 항목으로 받는다. 동의해 둔 참여자는 세션마다 다시 묻지 않는다.
+RECORDING_CONSENT_ITEM = "recording_ai"
 MAX_TERMS_VERSION = 20

@@ -171,3 +171,63 @@ def test_http_invite_and_agreements(monkeypatch):
                 json={"version": "2026-12", "items": {"terms": True, "privacy": True, "recording_ai": True}})
     assert put.status_code == 200 and put.json()["all_required_agreed"] is True
     assert c.get("/v1/me/agreements", headers=guest).json()["version"] == "2026-12"
+
+
+# ---------------------------------------------------------------- 가입 때 받은 녹음 동의로 세션 시작
+ALL_REQUIRED = {"terms": True, "privacy": True, "recording_ai": True}
+
+
+def joined_group_with_guest(store, me):
+    gid = store.create_group(me, "녹음 모임", [demo("soyeon")])["id"]
+    code = store.create_invite_code(me, gid)["code"]
+    guest = outsider(store, 20)
+    store.join_by_invite(guest, code)
+    return gid, guest
+
+
+def test_signup_consent_makes_session_ready(store, me):
+    gid, guest = joined_group_with_guest(store, me)
+    store.put_agreements(me, "2026-12", ALL_REQUIRED)
+    store.put_agreements(guest, "2026-12", ALL_REQUIRED)
+    s = store.create_session(me, gid, [guest], creator_consent=False)
+    assert s["status"] == "ready" and s["all_agreed"] is True
+    assert store.list_consent_requests(guest) == []
+    store.set_duration(me, s["id"], 600)
+    assert store.start_recording(me, s["id"])["status"] == "recording"
+
+
+def test_without_signup_consent_still_waits(store, me):
+    gid, guest = joined_group_with_guest(store, me)
+    store.put_agreements(me, "2026-12", ALL_REQUIRED)
+    s = store.create_session(me, gid, [guest], creator_consent=False)
+    assert s["status"] == "waiting_consent"
+    by_id = {p["user_id"]: p["consent_status"] for p in s["participants"]}
+    assert by_id == {me: "agreed", guest: "pending"}
+    store.set_duration(me, s["id"], 600)
+    with pytest.raises(ApiError) as e:
+        store.start_recording(me, s["id"])
+    assert e.value.code == "CONSENT_INCOMPLETE"
+
+
+def test_withdraw_recording_ai_discards_ready_session(store, me):
+    gid, guest = joined_group_with_guest(store, me)
+    store.put_agreements(me, "2026-12", ALL_REQUIRED)
+    store.put_agreements(guest, "2026-12", ALL_REQUIRED)
+    sid = store.create_session(me, gid, [guest], creator_consent=False)["id"]
+    store.put_agreements(guest, "2026-12", {"recording_ai": False})
+    assert store.get_session(me, sid)["status"] == "discarded"
+    # 철회 뒤 새 세션은 다시 동의를 기다린다
+    assert store.create_session(me, gid, [guest], creator_consent=False)["status"] == "waiting_consent"
+
+
+def test_cannot_withdraw_recording_ai_while_recording(store, me):
+    gid, guest = joined_group_with_guest(store, me)
+    store.put_agreements(me, "2026-12", ALL_REQUIRED)
+    store.put_agreements(guest, "2026-12", ALL_REQUIRED)
+    sid = store.create_session(me, gid, [guest], creator_consent=False)["id"]
+    store.set_duration(me, sid, 600)
+    store.start_recording(me, sid)
+    with pytest.raises(ApiError) as e:
+        store.put_agreements(guest, "2026-12", {"recording_ai": False})
+    assert e.value.status == 409
+    assert store.get_agreements(guest)["all_required_agreed"] is True

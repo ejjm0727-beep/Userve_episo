@@ -481,12 +481,17 @@ class MockStore:
         if any(p not in joined for p in others):
             raise errors.bad_request("모임 멤버만 참여자로 고를 수 있어요.")
         sid = new_id()
-        participants = [{"user_id": uid, "consent_status": "agreed" if creator_consent else "pending",
-                         "consented_at": now() if creator_consent else None, "withdrawn_at": None}]
-        participants += [{"user_id": p, "consent_status": "pending", "consented_at": None, "withdrawn_at": None} for p in others]
+        # 녹음 동의는 가입 때 받는다(recording_ai). 동의해 둔 사람은 바로 '동의'로 시작하고,
+        # 동의 기록이 없는 사람만 세션별 동의를 기다린다.
+        def initial(p: str, agreed: bool) -> dict:
+            return {"user_id": p, "consent_status": "agreed" if agreed else "pending",
+                    "consented_at": now() if agreed else None, "withdrawn_at": None}
+        participants = [initial(uid, creator_consent or self._has_recording_consent(uid))]
+        participants += [initial(p, self._has_recording_consent(p)) for p in others]
+        status = "ready" if all(p["consent_status"] == "agreed" for p in participants) else "waiting_consent"
         self.sessions[sid] = {
             "id": sid, "group_id": gid, "created_by": uid, "created_at": now(),
-            "duration_limit_sec": None, "status": "waiting_consent", "participants": participants,
+            "duration_limit_sec": None, "status": status, "participants": participants,
             "recording": None, "started_at": None, "ended_at": None,
             "speakers": [], "candidates": [],
         }
@@ -848,6 +853,21 @@ class MockStore:
         return {"version": version, "items": items,
                 "all_required_agreed": all(i["agreed"] for i in items if i["required"])}
 
+    def _has_recording_consent(self, uid: str) -> bool:
+        a = self.agreements.get((uid, rules.RECORDING_CONSENT_ITEM))
+        return bool(a and a["agreed"])
+
+    def _withdraw_recording_consent(self, uid: str) -> None:
+        """녹음·AI 분석 동의를 철회하면, 아직 녹음 전인 세션의 동의도 철회하고 세션을 폐기한다.
+        녹음 중인 세션이 있으면 철회할 수 없다 (MVP 결정: 녹음 중 철회 불가)."""
+        mine = [(s, p) for s in self.sessions.values() for p in s["participants"] if p["user_id"] == uid]
+        if any(s["status"] == "recording" for s, _ in mine):
+            raise errors.conflict("녹음 중에는 녹음 동의를 철회할 수 없어요. 녹음이 끝난 뒤 다시 시도해 주세요.")
+        for s, p in mine:
+            if s["status"] in ("waiting_consent", "ready") and p["consent_status"] == "agreed":
+                p["consent_status"], p["withdrawn_at"] = "withdrawn", now()
+                self._discard(s)
+
     def put_agreements(self, uid: str, version: str, items: dict[str, bool]) -> dict:
         """동의·철회를 기록한다. 철회해도 기록(언제 동의했고 언제 철회했는지)은 남긴다."""
         self._user(uid)
@@ -857,6 +877,8 @@ class MockStore:
         unknown = set(items) - rules.AGREEMENT_KEYS
         if unknown:
             raise errors.bad_request(f"알 수 없는 동의 항목: {', '.join(sorted(unknown))}")
+        if items.get(rules.RECORDING_CONSENT_ITEM) is False and self._has_recording_consent(uid):
+            self._withdraw_recording_consent(uid)
         at = self.clock()
         for key, agreed in items.items():
             a = self.agreements.get((uid, key))

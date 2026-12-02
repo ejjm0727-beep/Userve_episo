@@ -135,18 +135,21 @@ waiting_consent ──(전원 동의)──▶ ready ──start──▶ record
 uploaded ──analyze──▶ analyzing ──▶ analyzed   (실패 시 failed → 재시도 가능)
 ```
 
+**녹음 동의는 회원가입 때 받는다 (팀 결정, 2026-12-02).** 가입 약관의 `recording_ai`(대화 녹음 및 AI 분석, 필수)에 동의해 둔 참여자는 세션을 만들 때 바로 `agreed`로 들어가고, 전원이 그렇다면 세션이 처음부터 `ready`다. `recording_ai` 동의 기록이 없는 참여자만 `pending`으로 남아 아래 세션별 동의를 거친다 (동의 기록이 없는 기존 계정 대비).
+
 **서버가 반드시 지키는 규칙**
 1. 참여자 **전원**의 `consent_status`가 `agreed`가 아니면 `start`와 녹음 업로드를 **409 `CONSENT_INCOMPLETE`**로 거절한다.
 2. 동의는 **본인만** 할 수 있다. 세션을 만든 사람이 다른 사람의 동의를 대신 처리할 수 없다.
 3. **녹음 중에는 철회할 수 없다** (409). 녹음 전·후에 철회하면 세션을 `discarded`로 바꾸고 원본이 있으면 삭제한다.
    - **모임 탈퇴 = 동의 철회**: 탈퇴하면 그 모임에서 참여한 세션을 모두 철회 처리하고 원본을 삭제한다. 녹음 중에는 탈퇴할 수 없다 (409).
    - 이미 저장된 회차의 처리는 [추후 협의].
+   - **`recording_ai` 철회 = 동의 철회**: `PUT /v1/me/agreements`로 `recording_ai: false`를 보내면 녹음 전(`waiting_consent`·`ready`) 세션의 동의를 철회하고 폐기한다. 녹음 중인 세션이 있으면 409로 거절한다.
 4. 녹음 원본은 **분석이 끝난 뒤 7일 안에 자동 삭제**한다. 세션 응답의 `recording.delete_after`에 삭제 예정 시각이 있다. 원본이 지워져도 장면 후보·회차 만들기는 계속할 수 있고, 화자 음성 샘플만 들을 수 없다.
 5. 감정·취한 정도·심리 상태를 판단하는 값은 **어떤 API도 돌려주지 않는다**.
 
 | 메서드 | 경로 | 화면 | 설명 |
 |---|---|---|---|
-| POST | `/v1/groups/{id}/sessions` | 참여자 선택 | `{ "participant_ids": [...] }` → `waiting_consent`. 만든 사람도 참여자이며, 만든 사람의 동의는 생성 요청에 `"creator_consent": true`로 함께 받는다 |
+| POST | `/v1/groups/{id}/sessions` | 참여자 선택 | `{ "participant_ids": [...] }` → 전원이 가입 때 `recording_ai`에 동의했으면 `ready`, 아니면 `waiting_consent`. 만든 사람도 참여자다. `"creator_consent": true`는 가입 동의 기록이 없을 때만 쓰는 예비 경로 |
 | GET | `/v1/sessions/{id}` | 녹음 동의 | 참여자별 동의 상태 (앱이 주기적으로 조회) |
 | GET | `/v1/me/consent-requests` | 동의 요청 받기 (추가 예정) | 내가 응답해야 할 동의 요청 |
 | POST | `/v1/sessions/{id}/consent` | 동의 요청 받기 | 본인 동의·거절 `{ "agree": true }` |
@@ -341,5 +344,5 @@ PUT /v1/me/agreements
     "items": [ { "key": "terms", "label": "서비스이용약관", "required": true, "agreed": true, "agreed_at": "…" }, … ] }
 ```
 - 앱에서 선택 항목(카메라·사진·알림)을 나중에 켜거나 끌 때도 같은 API에 그 항목만 보내면 된다.
-- [추후 협의] 녹음 동의를 이 가입 동의(`recording_ai`)로 대신할지: 지금 서버는 녹음 방마다 참여자 동의(§4)를 따로 요구한다.
+- 녹음 동의는 이 가입 동의(`recording_ai`)로 받는다 (§4). `recording_ai`를 철회하면 녹음 전 세션은 폐기되고, 녹음 중에는 철회할 수 없다 (409).
 

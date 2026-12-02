@@ -596,10 +596,19 @@ class SqlStore:
         joined = set(self._joined_ids(gid))
         if any(p not in joined for p in others):
             raise errors.bad_request("모임 멤버만 참여자로 고를 수 있어요.")
-        s = m.RecordingSession(group_id=gid, created_by=uid, status="waiting_consent")
-        s.participants = [m.SessionParticipant(user_id=uid, consent_status="agreed" if creator_consent else "pending",
-                                               consented_at=utcnow() if creator_consent else None)]
-        s.participants += [m.SessionParticipant(user_id=p, consent_status="pending") for p in others]
+        # 녹음 동의는 가입 때 받는다(recording_ai). 동의해 둔 사람은 바로 '동의'로 시작한다.
+        consented = self._recording_consented({uid, *others})
+        if creator_consent:
+            consented.add(uid)
+        at = utcnow()
+
+        def initial(p: str) -> m.SessionParticipant:
+            ok = p in consented
+            return m.SessionParticipant(user_id=p, consent_status="agreed" if ok else "pending",
+                                        consented_at=at if ok else None)
+        s = m.RecordingSession(group_id=gid, created_by=uid,
+                               status="ready" if consented >= {uid, *others} else "waiting_consent")
+        s.participants = [initial(uid)] + [initial(p) for p in others]
         self.db.add(s)
         self.db.flush()
         return self._session_view(uid, s)
@@ -1002,6 +1011,22 @@ class SqlStore:
         return {"version": version, "items": items,
                 "all_required_agreed": all(i["agreed"] for i in items if i["required"])}
 
+    def _recording_consented(self, uids: set[str]) -> set[str]:
+        return set(self.db.scalars(select(m.UserAgreement.user_id).where(
+            m.UserAgreement.user_id.in_(uids), m.UserAgreement.item == rules.RECORDING_CONSENT_ITEM,
+            m.UserAgreement.agreed.is_(True))))
+
+    def _withdraw_recording_consent(self, uid: str) -> None:
+        """녹음 전 세션의 동의를 철회하고 폐기한다. 녹음 중인 세션이 있으면 철회할 수 없다."""
+        rows = self.db.execute(select(m.RecordingSession, m.SessionParticipant).join(m.SessionParticipant).where(
+            m.SessionParticipant.user_id == uid)).all()
+        if any(s.status == "recording" for s, _ in rows):
+            raise errors.conflict("녹음 중에는 녹음 동의를 철회할 수 없어요. 녹음이 끝난 뒤 다시 시도해 주세요.")
+        for s, p in rows:
+            if s.status in ("waiting_consent", "ready") and p.consent_status == "agreed":
+                p.consent_status, p.withdrawn_at = "withdrawn", utcnow()
+                self._discard(s)
+
     @transactional
     def put_agreements(self, uid: str, version: str, items: dict[str, bool]) -> dict:
         self._user(uid)
@@ -1011,6 +1036,8 @@ class SqlStore:
         unknown = set(items) - rules.AGREEMENT_KEYS
         if unknown:
             raise errors.bad_request(f"알 수 없는 동의 항목: {', '.join(sorted(unknown))}")
+        if items.get(rules.RECORDING_CONSENT_ITEM) is False and self._recording_consented({uid}):
+            self._withdraw_recording_consent(uid)
         at = self.clock().replace(microsecond=0)
         for key, agreed in items.items():
             a = self.db.get(m.UserAgreement, (uid, key))
