@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from app.ai.client import AiError, AiUnavailable
 from app.ai.mapping import AiFormatError, map_analysis
+from app.core.files import image_type_for
 
 log = logging.getLogger("episo.ai")
 
@@ -39,11 +40,18 @@ class AnalysisRunner:
     # ------------------------------------------------------------------ 바깥에서 부르는 것
     def submit(self, sid: str) -> None:
         """뒤에서 분석을 진행한다. 같은 세션을 두 번 넣어도 한 번만 돈다."""
+        self._start(("analyze", sid), self.run, sid)
+
+    def submit_speakers(self, sid: str) -> None:
+        """화자 연결(이름·사진)을 뒤에서 AI 서버에 보낸다."""
+        self._start(("speakers", sid), self.sync_speakers, sid)
+
+    def _start(self, key: tuple[str, str], fn, sid: str) -> None:
         with self._lock:
-            if sid in self._active:
+            if key in self._active:
                 return
-            self._active.add(sid)
-        self._pool.submit(self._guarded, sid)
+            self._active.add(key)
+        self._pool.submit(self._guarded, key, fn, sid)
 
     def resume(self) -> int:
         """서버를 켤 때: analyzing 으로 남아 있는 세션을 다시 확인한다."""
@@ -56,15 +64,39 @@ class AnalysisRunner:
         self._pool.shutdown(wait=False, cancel_futures=True)
 
     # ------------------------------------------------------------------ 진행
-    def _guarded(self, sid: str) -> None:
+    def _guarded(self, key: tuple[str, str], fn, sid: str) -> None:
         try:
-            self.run(sid)
+            fn(sid)
         except Exception:   # 뒤에서 도는 작업이 죽어서 세션이 analyzing 에 멈추지 않게
-            log.exception("분석 작업 오류 (세션 %s)", sid)
-            self._fail(sid, None, MSG_FAILED)
+            log.exception("AI 작업 오류 (%s, 세션 %s)", key[0], sid)
+            if key[0] == "analyze":
+                self._fail(sid, None, MSG_FAILED)
         finally:
             with self._lock:
-                self._active.discard(sid)
+                self._active.discard(key)
+
+    # ------------------------------------------------------------------ 화자 연결
+    def sync_speakers(self, sid: str, rounds: int = 3) -> bool:
+        """아직 안 보낸 화자 연결을 AI 서버에 보낸다. 전부 보냈으면 True.
+        보내는 사이 연결이 바뀌면 다음 바퀴에 다시 보낸다. AI 서버가 꺼져 있으면 False (웹툰 만들 때 다시 시도)."""
+        for _ in range(rounds):
+            job = self.store.ai_speaker_job(sid)
+            if job is None:
+                return self.store.speakers_synced(sid)
+            for sp in job["speakers"]:
+                photo = None
+                if sp["photo_key"]:
+                    data = self.store.files.get(sp["photo_key"])
+                    if data is not None:
+                        key = sp["photo_key"]
+                        photo = ("photo" + key[key.rfind("."):], data, image_type_for(key))
+                try:
+                    self.ai.set_speaker(job["ai_recording_id"], sp["ai_index"], sp["name"], photo)
+                except (AiUnavailable, AiError) as e:
+                    log.warning("화자 연결 전송 실패 (세션 %s, 화자 %s): %s", sid, sp["label"], e)
+                    return False
+                self.store.mark_speaker_synced(sid, sp["label"], sp["user_id"])
+        return self.store.ai_speaker_job(sid) is None and self.store.speakers_synced(sid)
 
     def run(self, sid: str) -> None:
         """한 세션의 분석을 끝까지 진행한다 (테스트에서는 바로 부른다)."""

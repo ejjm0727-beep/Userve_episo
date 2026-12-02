@@ -65,6 +65,13 @@ class HttpAiClient:
     def get_recording(self, rid: str) -> dict:
         return self._call("GET", f"/recordings/{rid}").json()
 
+    # ③ 화자가 누구인지 (이름, 사진). 다시 부르면 덮어쓴다.
+    def set_speaker(self, rid: str, index: int, name: str,
+                    photo: tuple[str, bytes, str] | None = None) -> dict:
+        files = {"photo": photo} if photo else None
+        return self._call("POST", f"/recordings/{rid}/speakers/{index}", data={"name": name[:20]},
+                          files=files, timeout=self._upload_timeout).json()
+
     # 화자 목소리 샘플 (wav). 원본이 지워졌으면 None
     def speaker_sample(self, rid: str, index: int) -> bytes | None:
         res = self._call("GET", f"/recordings/{rid}/speakers/{index}/sample.wav", ok=(200, 404, 410))

@@ -181,6 +181,7 @@ erDiagram
         uuid user_id FK "사용자가 지정, 비어 있을 수 있음"
         string sample_text "목소리 연결 화면의 예시 대사"
         int ai_index "AI 서버의 화자 번호"
+        datetime ai_synced_at "연결한 사람을 AI 서버에 보낸 시각"
     }
     transcript_segments {
         uuid id PK

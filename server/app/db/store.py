@@ -901,9 +901,41 @@ class SqlStore:
         if len(set(assignments.values())) != len(assignments):
             raise errors.bad_request("한 사람을 두 화자에 연결할 수 없어요.")
         for sp in speakers:
-            sp.user_id = assignments[sp.label]
+            if sp.user_id != assignments[sp.label]:
+                sp.user_id, sp.ai_synced_at = assignments[sp.label], None   # AI 서버에 다시 보내야 함
         self.db.flush()
         return [self._speaker_view(sp) for sp in speakers]
+
+    # ---- AI 화자 연결용 (app/ai/runner.py 가 부른다. API 로 열지 않는다)
+    @transactional
+    def ai_speaker_job(self, sid: str) -> dict | None:
+        """AI 서버에 아직 보내지 않은 화자 연결. 보낼 게 없으면 None.
+        사진은 지금도 '프로필 사진 AI 참고'(photo_ai)에 동의한 사람 것만 넣는다."""
+        s = self.db.get(m.RecordingSession, sid)
+        if s is None or s.status != "analyzed" or not s.ai_recording_id:
+            return None
+        todo = []
+        for sp in self._speakers(sid):
+            if sp.user_id and sp.ai_synced_at is None:
+                u = self.db.get(m.User, sp.user_id)
+                photo = self._photo(sp.user_id)
+                consent = self.db.get(m.UserAgreement, (sp.user_id, rules.PHOTO_CONSENT_ITEM))
+                todo.append({"label": sp.label, "ai_index": sp.ai_index, "user_id": sp.user_id,
+                             "name": (u.display_name if u else "") or sp.label,
+                             "photo_key": photo.storage_key if photo and consent and consent.agreed else None})
+        return {"ai_recording_id": s.ai_recording_id, "speakers": todo} if todo else None
+
+    @transactional
+    def mark_speaker_synced(self, sid: str, label: str, user_id: str) -> bool:
+        sp = next((sp for sp in self._speakers(sid) if sp.label == label), None)
+        if sp is None or sp.user_id != user_id:
+            return False
+        sp.ai_synced_at = utcnow()
+        return True
+
+    @transactional
+    def speakers_synced(self, sid: str) -> bool:
+        return all(sp.user_id and sp.ai_synced_at for sp in self._speakers(sid))
 
     @transactional
     def get_candidates(self, uid: str, sid: str) -> list[dict]:

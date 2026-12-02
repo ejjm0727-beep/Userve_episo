@@ -112,8 +112,12 @@ def speaker_sample(session_id: str, label: str, uid: str = Depends(current_user)
 
 
 @router.put("/sessions/{session_id}/speakers", tags=["5. 화자·장면 후보"], summary="화자 ↔ 사람 연결")
-def assign(session_id: str, body: SpeakersIn, uid: str = Depends(current_user), store: MockStore = Depends(get_store)):
-    return {"items": store.assign_speakers(uid, session_id, body.assignments)}
+def assign(session_id: str, body: SpeakersIn, uid: str = Depends(current_user), store: MockStore = Depends(get_store),
+           runner=Depends(get_ai_runner)):
+    items = store.assign_speakers(uid, session_id, body.assignments)
+    if runner is not None:
+        runner.submit_speakers(session_id)   # 이름·사진(동의한 사람만)을 뒤에서 AI 서버에 보낸다
+    return {"items": items}
 
 
 @router.get("/sessions/{session_id}/candidates", tags=["5. 화자·장면 후보"], summary="장면 후보 (시간 구간 + 추천 근거)")
