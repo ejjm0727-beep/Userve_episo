@@ -55,10 +55,11 @@ def test_profile_and_photo(client, auth):
     assert client.put("/v1/me/profile", json={"display_name": "정하은"}, headers=auth).status_code == 200
 
     no_consent = client.put("/v1/me/photo", files={"file": ("me.png", b"\x89PNG", "image/png")}, headers=auth)
-    assert no_consent.status_code == 400
+    assert no_consent.status_code == 409
+    assert no_consent.json()["error"]["code"] == "PHOTO_AI_CONSENT_REQUIRED"
 
-    ok = client.put("/v1/me/photo", files={"file": ("me.png", b"\x89PNG", "image/png")},
-                    data={"ai_reference_consent": "true"}, headers=auth)
+    client.put("/v1/me/agreements", json={"version": "2026-12", "items": {"photo_ai": True}}, headers=auth)
+    ok = client.put("/v1/me/photo", files={"file": ("me.png", b"\x89PNG", "image/png")}, headers=auth)
     assert ok.status_code == 200
     assert client.get("/v1/me", headers=auth).json()["profile_completed"] is True
     assert client.delete("/v1/me/photo", headers=auth).status_code == 204

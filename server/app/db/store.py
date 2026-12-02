@@ -298,14 +298,16 @@ class SqlStore:
         return self._me_view(u)
 
     @transactional
-    def put_photo(self, uid: str, content_type: str, data: bytes, ai_reference_consent: bool) -> dict:
+    def put_photo(self, uid: str, content_type: str, data: bytes) -> dict:
+        """가입 약관의 '프로필 사진 AI 참고'(photo_ai)에 동의한 사람만 올릴 수 있다."""
         self._user(uid)
-        if not ai_reference_consent:
-            raise errors.bad_request("사진을 AI 참고 이미지로 쓰는 데 동의해야 올릴 수 있어요.")
+        consent = self.db.get(m.UserAgreement, (uid, rules.PHOTO_CONSENT_ITEM))
+        if consent is None or not consent.agreed:
+            raise errors.photo_consent_required()
         check_photo(content_type, data)
         key = files.photo_key(uid, content_type)
         self._drop_photo(uid, withdrawn=False)
-        ts = utcnow().replace(microsecond=0)
+        ts = aware(consent.agreed_at)
         self.db.add(m.ProfilePhoto(user_id=uid, storage_key=key, ai_reference_consented_at=ts))
         self.db.flush()
         self.files.put(key, data)   # DB 기록이 문제없을 때만 파일을 쓴다
@@ -314,7 +316,7 @@ class SqlStore:
     @transactional
     def delete_photo(self, uid: str) -> None:
         self._user(uid)
-        self._drop_photo(uid, withdrawn=True)
+        self._drop_photo(uid, withdrawn=False)
 
     @transactional
     def get_user_photo(self, viewer: str, uid: str) -> tuple[bytes, str]:
@@ -1033,7 +1035,8 @@ class SqlStore:
             agreed = bool(a and a.agreed)
             if a:
                 version = a.version
-            items.append({"key": key, "label": label, "required": required, "agreed": agreed,
+            items.append({"key": key, "label": label, "description": rules.AGREEMENT_DESCRIPTIONS[key],
+                          "required": required, "agreed": agreed,
                           "agreed_at": iso(a.agreed_at) if agreed else None})
         return {"version": version, "items": items,
                 "all_required_agreed": all(i["agreed"] for i in items if i["required"])}
@@ -1065,6 +1068,8 @@ class SqlStore:
             raise errors.bad_request(f"알 수 없는 동의 항목: {', '.join(sorted(unknown))}")
         if items.get(rules.RECORDING_CONSENT_ITEM) is False and self._recording_consented({uid}):
             self._withdraw_recording_consent(uid)
+        if items.get(rules.PHOTO_CONSENT_ITEM) is False:
+            self._drop_photo(uid, withdrawn=True)   # 사진 AI 참고 동의를 철회하면 사진도 지운다
         at = self.clock().replace(microsecond=0)
         for key, agreed in items.items():
             a = self.db.get(m.UserAgreement, (uid, key))

@@ -26,12 +26,25 @@ AGREEMENT_ITEMS = [
     ("terms", "서비스이용약관", True),
     ("privacy", "개인정보 수집·이용", True),
     ("recording_ai", "대화 녹음 및 AI 분석", True),
+    ("photo_ai", "프로필 사진 AI 참고", True),
     ("camera", "카메라", False),
     ("photo", "사진", False),
     ("notification", "알림", False),
 ]
+# 앱 약관 화면에 이름 아래 작게 보이는 설명
+AGREEMENT_DESCRIPTIONS = {
+    "terms": "",
+    "privacy": "",
+    "recording_ai": "대화 기록 및 웹툰 생성에 사용",
+    "photo_ai": "웹툰 캐릭터를 그릴 때 얼굴 참고 이미지로 사용 (그림 AI(OpenAI)로 전송)",
+    "camera": "QR로 모임에 참여할 때 사용",
+    "photo": "프로필 사진을 고를 때 사용",
+    "notification": "모임 초대·친구 요청 알림",
+}
 AGREEMENT_KEYS = {k for k, _, _ in AGREEMENT_ITEMS}
 REQUIRED_AGREEMENTS = {k for k, _, req in AGREEMENT_ITEMS if req}
 # 녹음 동의는 가입 때 이 항목으로 받는다. 동의해 둔 참여자는 세션마다 다시 묻지 않는다.
 RECORDING_CONSENT_ITEM = "recording_ai"
+# 프로필 사진은 웹툰을 그릴 때 그림 AI(OpenAI)에 참고 이미지로 보내진다. 이 동의가 있어야 사진을 올릴 수 있다.
+PHOTO_CONSENT_ITEM = "photo_ai"
 MAX_TERMS_VERSION = 20

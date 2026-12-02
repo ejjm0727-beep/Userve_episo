@@ -34,6 +34,7 @@ def store(request, tmp_path):
 def me(store):
     uid = store.auth_device("files-me-device-01")["user_id"]
     store.put_profile(uid, "정하은")
+    store.put_agreements(uid, "2026-12", {"photo_ai": True})
     return uid
 
 
@@ -110,10 +111,10 @@ def test_recording_validation(store, me, content_type, data, status):
 
 # ---------------------------------------------------------------- 사진
 def test_photo_saved_replaced_and_deleted(store, me):
-    first = store.put_photo(me, "image/png", PNG, ai_reference_consent=True)
+    first = store.put_photo(me, "image/png", PNG)
     assert first["photo_url"].startswith(f"/v1/users/{me}/photo?v=")
     assert len(stored(store)) == 1
-    second = store.put_photo(me, "image/jpeg", b"\xff\xd8jpeg", ai_reference_consent=True)
+    second = store.put_photo(me, "image/jpeg", b"\xff\xd8jpeg")
     assert second["photo_url"] != first["photo_url"]
     assert len(stored(store)) == 1 and stored(store)[0].endswith(".jpg")   # 예전 사진 파일은 지움
     assert store.get_me(me)["photo_url"] == second["photo_url"]
@@ -123,13 +124,13 @@ def test_photo_saved_replaced_and_deleted(store, me):
 
 def test_photo_rejects_other_types(store, me):
     with pytest.raises(ApiError) as e:
-        store.put_photo(me, "image/gif", b"GIF89a", ai_reference_consent=True)
+        store.put_photo(me, "image/gif", b"GIF89a")
     assert e.value.status == 400
     assert stored(store) == []
 
 
 def test_photo_visibility(store, me):
-    store.put_photo(me, "image/png", PNG, ai_reference_consent=True)
+    store.put_photo(me, "image/png", PNG)
     data, ctype = store.get_user_photo(me, me)
     assert data == PNG and ctype == "image/png"
     assert store.get_user_photo(SOYEON, me)[0] == PNG              # 친구
@@ -146,7 +147,7 @@ def test_photo_visibility(store, me):
 
 
 def test_delete_me_removes_files(store, me):
-    store.put_photo(me, "image/png", PNG, ai_reference_consent=True)
+    store.put_photo(me, "image/png", PNG)
     uploaded_session(store, me)
     assert len(stored(store)) == 2
     store.delete_me(me)
@@ -162,9 +163,10 @@ def test_http_photo_upload_download_and_limit(monkeypatch):
     c = TestClient(create_app(MockStore()))
     tok = c.post("/v1/auth/device", json={"device_id": "files-http-device-1"}).json()["access_token"]
     auth = {"Authorization": f"Bearer {tok}"}
+    c.put("/v1/me/agreements", json={"version": "2026-12", "items": {"photo_ai": True}}, headers=auth)
 
     up = c.put("/v1/me/photo", files={"file": ("me.png", PNG, "image/png")},
-               data={"ai_reference_consent": "true"}, headers=auth)
+               headers=auth)
     assert up.status_code == 200
     got = c.get(up.json()["photo_url"], headers=auth)
     assert got.status_code == 200 and got.content == PNG and got.headers["content-type"] == "image/png"
@@ -172,6 +174,6 @@ def test_http_photo_upload_download_and_limit(monkeypatch):
 
     monkeypatch.setattr(v1_account, "MAX_PHOTO_BYTES", 10)
     big = c.put("/v1/me/photo", files={"file": ("big.png", PNG, "image/png")},
-                data={"ai_reference_consent": "true"}, headers=auth)
+                headers=auth)
     assert big.status_code == 413 and big.json()["error"]["code"] == "FILE_TOO_LARGE"
     assert files.base_type("audio/mp4; codecs=mp4a") == "audio/mp4"

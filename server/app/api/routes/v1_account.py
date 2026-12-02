@@ -1,6 +1,6 @@
 """1. 계정 · 프로필 (docs/api.md §1)"""
 
-from fastapi import APIRouter, Depends, File, Form, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Response, UploadFile
 from pydantic import BaseModel
 
 from app.api.deps import current_user, get_store
@@ -39,15 +39,14 @@ def put_profile(body: ProfileIn, uid: str = Depends(current_user), store: MockSt
     return store.put_profile(uid, body.display_name)
 
 
-@router.put("/me/photo", summary="프로필 사진 업로드 (AI 참고 동의 필수)")
+@router.put("/me/photo", summary="프로필 사진 업로드 (가입 약관 '프로필 사진 AI 참고' 동의 필요)")
 async def put_photo(
     file: UploadFile = File(...),
-    ai_reference_consent: bool = Form(False),
     uid: str = Depends(current_user),
     store: MockStore = Depends(get_store),
 ):
     data = await read_limited(file, MAX_PHOTO_BYTES, "사진은 10MB 이하만 올릴 수 있어요.")
-    return store.put_photo(uid, file.content_type or "", data, ai_reference_consent)
+    return store.put_photo(uid, file.content_type or "", data)
 
 
 @router.get("/users/{user_id}/photo", summary="프로필 사진 받기 (본인·친구·같은 모임 멤버만)",
@@ -57,7 +56,7 @@ def get_user_photo(user_id: str, uid: str = Depends(current_user), store: MockSt
     return Response(content=data, media_type=content_type, headers={"Cache-Control": "private, max-age=86400"})
 
 
-@router.delete("/me/photo", status_code=204, summary="사진 삭제 + AI 참고 동의 철회")
+@router.delete("/me/photo", status_code=204, summary="사진 삭제 (AI 참고 동의 철회는 PUT /v1/me/agreements)")
 def delete_photo(uid: str = Depends(current_user), store: MockStore = Depends(get_store)):
     store.delete_photo(uid)
     return Response(status_code=204)

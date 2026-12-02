@@ -60,14 +60,21 @@ def test_same_device_logs_back_in(store, me):
     assert again["user_id"] == me and again["is_new"] is False
 
 
-def test_photo_requires_ai_reference_consent(store, me):
+def test_photo_requires_photo_ai_agreement(store, me):
     with pytest.raises(ApiError) as e:
-        store.put_photo(me, "image/png", b"\x89PNG", ai_reference_consent=False)
-    assert e.value.status == 400
-    store.put_photo(me, "image/png", b"\x89PNG", ai_reference_consent=True)
+        store.put_photo(me, "image/png", b"\x89PNG")
+    assert e.value.status == 409 and e.value.code == "PHOTO_AI_CONSENT_REQUIRED"
+    store.put_agreements(me, "2026-12", {"photo_ai": True})
+    store.put_photo(me, "image/png", b"\x89PNG")
     assert store.get_me(me)["profile_completed"] is True
     store.delete_photo(me)
     assert store.get_me(me)["photo_url"] is None
+    # 동의를 철회하면 올려 둔 사진도 지운다
+    store.put_photo(me, "image/png", b"\x89PNG")
+    store.put_agreements(me, "2026-12", {"photo_ai": False})
+    assert store.get_me(me)["photo_url"] is None
+    with pytest.raises(ApiError):
+        store.put_photo(me, "image/png", b"\x89PNG")
 
 
 def test_deleted_account_token_is_revoked(store):
