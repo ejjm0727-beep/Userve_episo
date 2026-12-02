@@ -18,6 +18,10 @@ class Settings(BaseSettings):
     store: str = "mock"
     # 로그인 토큰 서명 키. 배포 환경에서는 반드시 긴 무작위 값으로 바꾼다 (.env, 커밋 금지)
     secret_key: str = "dev-only-change-me"
+    # AI 서버 (송도헌 PC, Cloudflare 터널). 앱이 부르는 백엔드는 api.episo.net, AI 는 ai.episo.net 으로 나눈다.
+    # 앱은 AI 서버를 직접 부르지 않는다 (앱 → 백엔드 → AI). 팀 키는 .env 에만 (커밋 금지)
+    ai_base_url: str = "https://ai.episo.net"
+    ai_team_key: str = ""
 
 
 @lru_cache

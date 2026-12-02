@@ -85,6 +85,15 @@ SECRET_KEY=아무거나-긴-무작위-문자열
 - 녹음·사진 **파일 내용은 아직 저장하지 않는다** (형식·크기만). 파일 저장은 다음 단계
 - DB를 처음 상태로 되돌리기: `alembic downgrade base && alembic upgrade head`
 
+### 서버 주소 (백엔드와 AI 분리)
+
+| 주소 | 무엇 | 누가 부르나 |
+|---|---|---|
+| `https://api.episo.net` | 백엔드 (이 폴더) | 앱 |
+| `https://ai.episo.net` | AI 서버 (송도헌 PC) | 백엔드만. 요청마다 `X-Team-Key` |
+
+`.env` 에 `AI_BASE_URL=https://ai.episo.net`, `AI_TEAM_KEY=<팀 키>` 를 넣는다. 팀 키는 AI 담당에게 개인적으로 받고, Gemini·OpenAI 키는 백엔드에 넣지 않는다.
+
 > MySQL에서 직접 SQL을 쓸 때 `groups`, `rank`, `key` 는 예약어라 백틱으로 감싼다: ``SELECT * FROM `groups`;``
 
 ## 지금 단계: 목업 API

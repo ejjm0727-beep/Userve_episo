@@ -7,7 +7,7 @@
 
 | 항목 | 규칙 |
 |---|---|
-| 주소 | `https://<서버>/v1/...` (서버 주소 [추후 협의]) |
+| 주소 | 앱이 부르는 백엔드: `https://api.episo.net/v1/...` · AI 서버: `https://ai.episo.net` (백엔드만 부름, 앱은 직접 부르지 않음). 백엔드를 어느 PC에서 돌릴지는 [추후 협의] |
 | 형식 | 요청·응답 모두 JSON. 파일 업로드만 `multipart/form-data` |
 | 인증 | `Authorization: Bearer <access_token>` (발급: §1). 인증이 필요 없는 API는 `/health`, `POST /v1/auth/device`뿐 |
 | ID | 모든 ID는 UUID 문자열. 그림체만 문자열 키(`retro-anime`) |
