@@ -27,8 +27,8 @@ AUDIO_TYPES = {
 IMAGE_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
 _TYPE_BY_EXT = {".jpg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
 
-# 크기 상한: 녹음은 AI 서버 상한(200MB)과 같게, 사진은 10MB
-MAX_RECORDING_BYTES = 200 * 1024 * 1024
+# 크기 상한: 녹음은 Cloudflare 무료 요금제 요청 상한(100MB)보다 여유 있게 90MB (1시간 m4a ≈ 58MB), 사진은 10MB
+MAX_RECORDING_BYTES = 90 * 1024 * 1024
 MAX_PHOTO_BYTES = 10 * 1024 * 1024
 
 

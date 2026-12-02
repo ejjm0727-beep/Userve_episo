@@ -43,7 +43,7 @@ def check_recording(content_type: str, data: bytes) -> None:
     if not data:
         raise errors.bad_request("빈 파일이에요.")
     if len(data) > files.MAX_RECORDING_BYTES:
-        raise errors.too_large("녹음 파일은 200MB 이하만 올릴 수 있어요.")
+        raise errors.too_large("녹음 파일은 90MB 이하만 올릴 수 있어요.")
 VISIBILITIES = {"private", "group", "public"}
 DEFAULT_VISIBILITY = "group"   # 모임 멤버에게 자동 공유 (MVP 결정)
 RECORDING_RETENTION_DAYS = 7  # 분석이 끝난 뒤 녹음 원본 보관 기간

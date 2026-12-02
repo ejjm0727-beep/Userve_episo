@@ -76,7 +76,7 @@ async def upload(
     uid: str = Depends(current_user),
     store: MockStore = Depends(get_store),
 ):
-    data = await read_limited(file, MAX_RECORDING_BYTES, "녹음 파일은 200MB 이하만 올릴 수 있어요.")
+    data = await read_limited(file, MAX_RECORDING_BYTES, "녹음 파일은 90MB 이하만 올릴 수 있어요.")
     return store.upload_recording(uid, session_id, file.content_type or "", data, duration_ms)
 
 

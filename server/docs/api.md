@@ -160,7 +160,7 @@ uploaded ──analyze──▶ analyzing ──▶ analyzed   (실패 시 faile
 | POST | `/v1/sessions/{id}/consent/withdraw` | 녹음 확인 등 (추가 예정) | 본인 동의 철회 (녹음 중 불가) |
 | PATCH | `/v1/sessions/{id}` | 녹음 시간 | `{ "duration_limit_sec": 300 }` |
 | POST | `/v1/sessions/{id}/start` | 녹음 | 녹음 시작 기록. 전원 동의가 아니면 409 |
-| PUT | `/v1/sessions/{id}/recording` | 녹음 마치기 | 녹음 파일 업로드 (multipart `file`, **m4a(AAC) 권장**, mp3·wav·aac·ogg·flac·webm도 받음, 200MB 이하, 넘으면 413) → `uploaded`. 서버 비공개 저장소에 저장 |
+| PUT | `/v1/sessions/{id}/recording` | 녹음 마치기 | 녹음 파일 업로드 (multipart `file`, **m4a(AAC) 권장**, mp3·wav·aac·ogg·flac·webm도 받음, 90MB 이하(Cloudflare 100MB 상한 대비, 1시간 m4a ≈ 58MB), 넘으면 413) → `uploaded`. 서버 비공개 저장소에 저장 |
 | DELETE | `/v1/sessions/{id}/recording` | 녹음 확인 (추가 예정) | **원본 삭제** (파일까지 바로 지움). 참여자 누구나 요청 가능 |
 | POST | `/v1/sessions/{id}/discard` | 녹음 확인 "다시 녹음" | 세션 폐기 + 원본 삭제 |
 | POST | `/v1/sessions/{id}/analyze` | 녹음 확인 → 분석 중 | `202` 분석 시작 |
