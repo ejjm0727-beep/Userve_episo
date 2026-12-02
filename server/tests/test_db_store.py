@@ -25,7 +25,7 @@ def test_data_survives_restart(tmp_path):
     first.consent(SOYEON, s["id"], True)
     first.set_duration(me, s["id"], 120)
     first.start_recording(me, s["id"])
-    first.upload_recording(me, s["id"], "audio/wav", 100, 60_000)
+    first.upload_recording(me, s["id"], "audio/wav", b"0" * 100, 60_000)
     first.analyze(me, s["id"])
     first.assign_speakers(me, s["id"], {"A": me, "B": SOYEON})
     cand = first.get_candidates(me, s["id"])[0]

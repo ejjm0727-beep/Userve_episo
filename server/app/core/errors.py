@@ -34,3 +34,7 @@ def conflict(message: str, code: str = "INVALID_STATE") -> ApiError:
 
 def consent_incomplete() -> ApiError:
     return ApiError(409, "CONSENT_INCOMPLETE", "참여자 전원이 동의해야 녹음을 시작할 수 있어요.")
+
+
+def too_large(message: str) -> ApiError:
+    return ApiError(413, "FILE_TOO_LARGE", message)

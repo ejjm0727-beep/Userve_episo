@@ -4,6 +4,8 @@ from fastapi import APIRouter, Depends, File, Form, Response, UploadFile
 from pydantic import BaseModel
 
 from app.api.deps import current_user, get_store
+from app.api.uploads import read_limited
+from app.core.files import MAX_PHOTO_BYTES
 from app.mock.store import MockStore
 
 router = APIRouter(prefix="/v1", tags=["1. 계정·프로필"])
@@ -44,8 +46,15 @@ async def put_photo(
     uid: str = Depends(current_user),
     store: MockStore = Depends(get_store),
 ):
-    size = len(await file.read())   # 목업은 내용을 저장하지 않고 크기만 확인한다
-    return store.put_photo(uid, file.content_type or "", size, ai_reference_consent)
+    data = await read_limited(file, MAX_PHOTO_BYTES, "사진은 10MB 이하만 올릴 수 있어요.")
+    return store.put_photo(uid, file.content_type or "", data, ai_reference_consent)
+
+
+@router.get("/users/{user_id}/photo", summary="프로필 사진 받기 (본인·친구·같은 모임 멤버만)",
+            response_class=Response, responses={200: {"content": {"image/png": {}}}})
+def get_user_photo(user_id: str, uid: str = Depends(current_user), store: MockStore = Depends(get_store)):
+    data, content_type = store.get_user_photo(uid, user_id)
+    return Response(content=data, media_type=content_type, headers={"Cache-Control": "private, max-age=86400"})
 
 
 @router.delete("/me/photo", status_code=204, summary="사진 삭제 + AI 참고 동의 철회")

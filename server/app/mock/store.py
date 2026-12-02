@@ -3,7 +3,7 @@
 - 서버를 껐다 켜면 데이터가 처음 상태로 돌아간다.
 - FastAPI 없이도 동작하도록 순수 파이썬으로 작성했다 (규칙만 따로 테스트 가능).
 - DB가 붙으면 같은 메서드 이름으로 DB 버전을 만들어 바꿔 끼운다.
-- 업로드된 파일(녹음, 사진)의 **내용은 저장하지 않는다.** 크기·형식 같은 정보만 남긴다.
+- 업로드된 파일(녹음, 사진)은 파일 저장소(app/core/files.py)에 둔다. 기본은 메모리.
 - 감정·취한 정도·심리 상태를 판단하는 값은 만들지도, 돌려주지도 않는다.
 - MVP 결정(2026-11-25): 회차는 모임 멤버에게 자동 공유, 녹음 원본은 분석 후 7일 안에 자동 삭제,
   녹음 중에는 철회 불가, 모임 탈퇴 = 동의 철회, 화자 최대 4명.
@@ -17,10 +17,33 @@ import uuid
 import wave
 from datetime import datetime, timedelta, timezone
 
-from app.core import errors, rules
+from app.core import errors, files, rules
 from app.mock import seed
 
 SPEAKER_LABELS = ["A", "B", "C", "D"]
+
+
+def photo_url(uid: str, key: str) -> str:
+    """앱이 사진을 받는 주소. 사진을 바꾸면 v 가 바뀌어 캐시된 옛 사진을 쓰지 않는다."""
+    return f"/v1/users/{uid}/photo?v={key.rsplit('-', 1)[-1].split('.')[0]}"
+
+
+def check_photo(content_type: str, data: bytes) -> None:
+    if files.base_type(content_type) not in files.IMAGE_TYPES:
+        raise errors.bad_request("JPG·PNG·WEBP 이미지만 올릴 수 있어요.")
+    if not data:
+        raise errors.bad_request("빈 파일이에요.")
+    if len(data) > files.MAX_PHOTO_BYTES:
+        raise errors.too_large("사진은 10MB 이하만 올릴 수 있어요.")
+
+
+def check_recording(content_type: str, data: bytes) -> None:
+    if files.base_type(content_type) not in files.AUDIO_TYPES:
+        raise errors.bad_request("음성 파일(m4a·mp3·wav 등)만 올릴 수 있어요.")
+    if not data:
+        raise errors.bad_request("빈 파일이에요.")
+    if len(data) > files.MAX_RECORDING_BYTES:
+        raise errors.too_large("녹음 파일은 200MB 이하만 올릴 수 있어요.")
 VISIBILITIES = {"private", "group", "public"}
 DEFAULT_VISIBILITY = "group"   # 모임 멤버에게 자동 공유 (MVP 결정)
 RECORDING_RETENTION_DAYS = 7  # 분석이 끝난 뒤 녹음 원본 보관 기간
@@ -47,8 +70,9 @@ def new_id() -> str:
 
 
 class MockStore:
-    def __init__(self, retention_days: int = RECORDING_RETENTION_DAYS) -> None:
+    def __init__(self, retention_days: int = RECORDING_RETENTION_DAYS, file_storage=None) -> None:
         self.retention_days = retention_days
+        self.files = file_storage or files.MemoryFileStorage()
         self.users: dict[str, dict] = {}
         self.devices: dict[str, str] = {}          # device_id → user_id
         self.tokens: dict[str, str] = {}           # access_token → user_id
@@ -161,6 +185,14 @@ class MockStore:
     def _joined_ids(self, gid: str) -> list[str]:
         return [u for (g, u), m in self.members.items() if g == gid and m["status"] == "joined"]
 
+    def _share_group(self, a: str, b: str) -> bool:
+        mine = {g for (g, u), m in self.members.items() if u == a and m["status"] == "joined"}
+        return any(g in mine and u == b and m["status"] == "joined" for (g, u), m in self.members.items())
+
+    def _photo_url(self, uid: str) -> str | None:
+        photo = self.photos.get(uid)
+        return photo_url(uid, photo["key"]) if photo else None
+
     # ------------------------------------------------------------------ 1. 계정
     def auth_device(self, device_id: str) -> dict:
         device_id = (device_id or "").strip()
@@ -188,7 +220,7 @@ class MockStore:
         photo = self.photos.get(uid)
         return {
             "id": uid, "display_name": u["display_name"], "handle": u["handle"],
-            "photo_url": None if not photo else "mock://photo",
+            "photo_url": self._photo_url(uid),
             "profile_completed": bool(u["display_name"] and photo),
             "notifications_enabled": u["notifications_enabled"],
         }
@@ -206,21 +238,36 @@ class MockStore:
             u["handle"] = f"@user.{uid[:6]}"
         return self.get_me(uid)
 
-    def put_photo(self, uid: str, content_type: str, size: int, ai_reference_consent: bool) -> dict:
+    def put_photo(self, uid: str, content_type: str, data: bytes, ai_reference_consent: bool) -> dict:
         self._user(uid)
         if not ai_reference_consent:
             raise errors.bad_request("사진을 AI 참고 이미지로 쓰는 데 동의해야 올릴 수 있어요.")
-        if not (content_type or "").startswith("image/"):
-            raise errors.bad_request("이미지 파일만 올릴 수 있어요.")
-        if size <= 0:
-            raise errors.bad_request("빈 파일이에요.")
+        check_photo(content_type, data)
+        key = files.photo_key(uid, content_type)
+        self.files.put(key, data)
+        self._drop_photo(uid)
         ts = now()
-        self.photos[uid] = {"content_type": content_type, "size": size, "ai_reference_consented_at": ts}
-        return {"photo_url": "mock://photo", "ai_reference_consented_at": ts}
+        self.photos[uid] = {"key": key, "size": len(data), "ai_reference_consented_at": ts}
+        return {"photo_url": self._photo_url(uid), "ai_reference_consented_at": ts}
+
+    def _drop_photo(self, uid: str) -> None:
+        old = self.photos.pop(uid, None)
+        if old:
+            self.files.delete(old["key"])
 
     def delete_photo(self, uid: str) -> None:
         self._user(uid)
-        self.photos.pop(uid, None)
+        self._drop_photo(uid)
+
+    def get_user_photo(self, viewer: str, uid: str) -> tuple[bytes, str]:
+        """본인, 친구, 같은 모임 멤버만 볼 수 있다. 볼 수 없으면 사진이 있는지도 알리지 않는다(404)."""
+        self._user(viewer)
+        photo = self.photos.get(uid)
+        allowed = viewer == uid or self._are_friends(viewer, uid) or self._share_group(viewer, uid)
+        data = self.files.get(photo["key"]) if photo and allowed else None
+        if data is None:
+            raise errors.not_found("사진을 찾을 수 없어요.")
+        return data, files.image_type_for(photo["key"])
 
     def patch_me(self, uid: str, display_name: str | None, notifications_enabled: bool | None) -> dict:
         u = self._user(uid)
@@ -233,10 +280,10 @@ class MockStore:
     def delete_me(self, uid: str) -> None:
         u = self._user(uid)
         u["deleted_at"] = now()
-        self.photos.pop(uid, None)
+        self._drop_photo(uid)
         for s in self.sessions.values():
-            if any(p["user_id"] == uid for p in s["participants"]) and s["recording"]:
-                s["recording"]["deleted_at"] = s["recording"]["deleted_at"] or now()
+            if any(p["user_id"] == uid for p in s["participants"]):
+                self._drop_recording(s)
         for t in [t for t, owner in self.tokens.items() if owner == uid]:
             del self.tokens[t]
 
@@ -245,7 +292,7 @@ class MockStore:
         u = self.users[uid]
         return {"user_id": uid, "display_name": u["display_name"], "handle": u["handle"],
                 "nickname": self.nicknames.get((viewer, uid)),
-                "photo_url": "mock://photo" if uid in self.photos else None}
+                "photo_url": self._photo_url(uid)}
 
     def search_user(self, viewer: str, handle: str) -> dict:
         handle = (handle or "").strip()
@@ -511,10 +558,18 @@ class MockStore:
                                 "requested_by": self._name_for(uid, s["created_by"]), "created_at": s["created_at"]})
         return out
 
+    def _drop_recording(self, s: dict, at: str | None = None) -> bool:
+        """녹음 원본 파일을 지우고 삭제 시각을 남긴다. 지웠으면 True."""
+        rec = s["recording"]
+        if not rec or rec["deleted_at"]:
+            return False
+        self.files.delete(rec["key"])
+        rec["deleted_at"] = at or now()
+        return True
+
     def _discard(self, s: dict) -> None:
         s["status"] = "discarded"
-        if s["recording"] and not s["recording"]["deleted_at"]:
-            s["recording"]["deleted_at"] = now()
+        self._drop_recording(s)
 
     def consent(self, uid: str, sid: str, agree: bool) -> dict:
         """동의는 본인만 할 수 있다. 전원 동의하면 ready, 한 명이라도 거절하면 폐기."""
@@ -563,18 +618,17 @@ class MockStore:
         s["status"], s["started_at"] = "recording", now()
         return self._session_view(uid, s)
 
-    def upload_recording(self, uid: str, sid: str, content_type: str, size: int, duration_ms: int | None) -> dict:
+    def upload_recording(self, uid: str, sid: str, content_type: str, data: bytes, duration_ms: int | None) -> dict:
         s = self._session(uid, sid)
         if not self._all_agreed(s):
             raise errors.consent_incomplete()
         if s["status"] != "recording":
             raise errors.conflict("녹음 중인 세션에만 파일을 올릴 수 있어요.")
-        if not (content_type or "").startswith("audio/"):
-            raise errors.bad_request("음성 파일만 올릴 수 있어요.")
-        if size <= 0:
-            raise errors.bad_request("빈 파일이에요.")
+        check_recording(content_type, data)
+        key = files.recording_key(sid, content_type)
+        self.files.put(key, data)
         limit_ms = s["duration_limit_sec"] * 1000
-        s["recording"] = {"content_type": content_type, "size": size,
+        s["recording"] = {"key": key, "content_type": files.base_type(content_type), "size": len(data),
                           "duration_ms": min(duration_ms or limit_ms, limit_ms),
                           "uploaded_at": now(), "deleted_at": None}
         s["status"], s["ended_at"] = "uploaded", now()
@@ -583,9 +637,8 @@ class MockStore:
     def delete_recording(self, uid: str, sid: str) -> dict:
         """원본 삭제는 참여자 누구나 요청할 수 있다. 분석 전이면 세션도 폐기한다."""
         s = self._session(uid, sid)
-        if not s["recording"] or s["recording"]["deleted_at"]:
+        if not self._drop_recording(s):
             raise errors.not_found("삭제할 녹음 원본이 없어요.")
-        s["recording"]["deleted_at"] = now()
         if s["status"] in ("uploaded", "analyzing"):
             s["status"] = "discarded"
         return self._session_view(uid, s)
@@ -622,8 +675,7 @@ class MockStore:
         for s in self.sessions.values():
             rec = s["recording"]
             if rec and not rec["deleted_at"] and rec.get("delete_after") and parse_iso(rec["delete_after"]) <= at:
-                rec["deleted_at"] = iso(at)
-                count += 1
+                count += self._drop_recording(s, iso(at))
         return count
 
     # ------------------------------------------------------------------ 5. 화자 · 장면 후보
