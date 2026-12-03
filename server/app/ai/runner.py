@@ -49,6 +49,10 @@ class AnalysisRunner:
         """웹툰 그리기를 뒤에서 진행한다 (화자 연결 다시 보내기 → 그리기 요청 → 상태 확인 → 그림 복사)."""
         self._start(("webtoon", eid), self.run_webtoon, eid)
 
+    def submit_sweep(self) -> None:
+        """AI 쪽 지우기·사진 회수를 뒤에서 한 번 돌린다 (지우기 요청 직후 바로 반영되게)."""
+        self._start(("sweep", ""), lambda _: self.sweep(), "")
+
     def submit_speakers(self, sid: str) -> None:
         """화자 연결(이름·사진)을 뒤에서 AI 서버에 보낸다."""
         self._start(("speakers", sid), self.sync_speakers, sid)
@@ -86,6 +90,33 @@ class AnalysisRunner:
         finally:
             with self._lock:
                 self._active.discard(key)
+
+    # ------------------------------------------------------------------ AI 쪽 지우기 · 사진 회수
+    def cleanup(self, sid: str) -> bool:
+        """원본 삭제(⑧)나 녹음·결과 모두 삭제(⑨)를 AI 서버에 요청한다. 끝났으면 True.
+        AI 가 처리 중(409)이거나 꺼져 있으면 False → 다음 정리 때 다시 시도."""
+        job = self.store.ai_cleanup_job(sid)
+        if job is None:
+            return True
+        try:
+            if job["kind"] == "all":
+                self.ai.delete_recording(job["ai_recording_id"])
+            else:
+                self.ai.delete_audio(job["ai_recording_id"])
+        except (AiUnavailable, AiError) as e:
+            log.info("AI 쪽 지우기 다음에 다시 (세션 %s, %s): %s", sid, job["kind"], e)
+            return False
+        self.store.finish_ai_cleanup(sid, job["kind"])
+        return True
+
+    def sweep(self) -> int:
+        """지울 것과 사진을 회수할 것을 모두 처리한다. 서버가 주기적으로(AI_SWEEP_INTERVAL_SEC) 부른다."""
+        done = 0
+        for sid in self.store.ai_cleanup_session_ids():
+            done += self.cleanup(sid)
+        for sid in self.store.ai_resync_session_ids():
+            done += self.sync_speakers(sid)
+        return done
 
     # ------------------------------------------------------------------ 웹툰
     def run_webtoon(self, eid: str, timeout_sec: float = 10 * 60) -> None:

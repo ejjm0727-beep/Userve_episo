@@ -106,6 +106,7 @@ def test_http_assign_triggers_sync(monkeypatch):
     runner = make_runner(st, ai)
     runner.submit = runner.run
     runner.submit_speakers = runner.sync_speakers
+    runner.submit_sweep = runner.sweep
     c = TestClient(create_app(st, ai=ai, runner=runner))
     tok = c.post("/v1/auth/device", json={"device_id": "ai-spk-device-01"}).json()["access_token"]
     me_h = {"Authorization": f"Bearer {tok}"}

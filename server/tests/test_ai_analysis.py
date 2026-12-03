@@ -287,6 +287,7 @@ def test_http_analyze_flow(monkeypatch):
     store, ai = MockStore(), FakeAi()
     runner = make_runner(store, ai)
     runner.submit = runner.run                       # 테스트에서는 뒤에서 돌리지 않고 바로
+    runner.submit_sweep = runner.sweep
     c = TestClient(create_app(store, ai=ai, runner=runner))
 
     def login(device):

@@ -161,7 +161,7 @@ uploaded ──analyze──▶ analyzing ──▶ analyzed   (실패 시 faile
 | PATCH | `/v1/sessions/{id}` | 녹음 시간 | `{ "duration_limit_sec": 300 }` |
 | POST | `/v1/sessions/{id}/start` | 녹음 | 녹음 시작 기록. 전원 동의가 아니면 409 |
 | PUT | `/v1/sessions/{id}/recording` | 녹음 마치기 | 녹음 파일 업로드 (multipart `file`, **m4a(AAC) 권장**, mp3·wav·aac·ogg·flac·webm도 받음, 90MB 이하(Cloudflare 100MB 상한 대비, 1시간 m4a ≈ 58MB), 넘으면 413) → `uploaded`. 서버 비공개 저장소에 저장 |
-| DELETE | `/v1/sessions/{id}/recording` | 녹음 확인 (추가 예정) | **원본 삭제** (파일까지 바로 지움). 참여자 누구나 요청 가능 |
+| DELETE | `/v1/sessions/{id}/recording` | 녹음 확인 (추가 예정) | **원본 삭제** (파일까지 바로 지움). 참여자 누구나 요청 가능. AI 서버 쪽 원본도 지운다 (아래 "AI 서버 쪽 지우기") |
 | POST | `/v1/sessions/{id}/discard` | 녹음 확인 "다시 녹음" | 세션 폐기 + 원본 삭제 |
 | POST | `/v1/sessions/{id}/analyze` | 녹음 확인 → 분석 중 | `202` 분석 시작. AI 연결 시 `analyzing`을 바로 돌려주고 서버가 뒤에서 AI 서버에 녹음을 보내 분석한다 (10분 녹음 약 1~2분). `failed` 세션도 다시 부를 수 있다 |
 
@@ -176,6 +176,18 @@ GET /v1/sessions/{id} →
   "all_agreed": false, "analysis_error": null }
 ```
 - `analysis_error`: `status`가 `failed`일 때 앱에 보여 줄 문구 (예: "AI 서버에 연결하지 못했어요. 잠시 뒤 다시 시도해 주세요."). AI 내부 오류 내용은 넣지 않는다.
+
+### AI 서버 쪽 지우기 (AI_MODE=remote)
+
+우리 쪽에서 지우면 AI 서버(`ai.episo.net`)에 보낸 것도 지운다. AI 서버가 꺼져 있거나 처리 중이면 표시만 남기고 30초마다(`AI_SWEEP_INTERVAL_SEC`) 다시 시도한다.
+
+| 우리 쪽 일 | AI 서버 |
+|---|---|
+| 원본 삭제 요청, 7일 보관 기간 지남, 계정 탈퇴 | 원본만 지움 (화자·장면 후보·웹툰은 남음, 웹툰 만들기 계속 가능) |
+| 세션 폐기(다시 녹음), 동의 철회·거절, 분석 전 원본 삭제 | 녹음과 결과 모두 지움 |
+| 사진 AI 참고 동의 철회, 사진 삭제·변경, 계정 탈퇴 | 그 사람이 화자로 연결된 녹음에 이름·사진을 다시 보냄 (사진이 없으면 AI 쪽 사진도 지워짐, 탈퇴하면 이름은 "탈퇴한 사용자") |
+
+이미 저장한 회차의 그림은 백엔드에 복사돼 있어서 AI 쪽을 지워도 남는다 (회차를 지우면 같이 지움).
 
 ## 5. 분석 결과 · 목소리 연결 · 장면 후보
 

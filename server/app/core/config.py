@@ -26,6 +26,8 @@ class Settings(BaseSettings):
     ai_team_key: str = ""
     # mock = AI 서버를 부르지 않고 예시 분석 결과 (기본, 테스트·CI), remote = 실제 AI 서버 호출
     ai_mode: str = "mock"
+    # AI 쪽 지우기(원본 삭제·폐기·탈퇴)와 사진 회수를 다시 시도하는 간격. 0 이면 끔
+    ai_sweep_interval_sec: int = 30
 
 
 @lru_cache

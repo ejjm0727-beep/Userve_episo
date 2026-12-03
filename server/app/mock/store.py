@@ -29,6 +29,7 @@ def photo_url(uid: str, key: str) -> str:
 
 
 AI_MAX_DIALOGUE = 40   # AI 서버가 말풍선에 넣을 수 있는 길이
+DELETED_NAME = "탈퇴한 사용자"   # 탈퇴한 사람은 AI 서버에 이름 대신 이것을 보낸다
 
 
 def check_ai_dialogue(dialogue: str | None) -> str | None:
@@ -286,12 +287,22 @@ class MockStore:
         self._drop_photo(uid)
         ts = iso(consent["agreed_at"])
         self.photos[uid] = {"key": key, "size": len(data), "ai_reference_consented_at": ts}
+        self._resync_speakers_of(uid)   # 새 사진을 AI 서버에도 보낸다
         return {"photo_url": self._photo_url(uid), "ai_reference_consented_at": ts}
 
     def _drop_photo(self, uid: str) -> None:
         old = self.photos.pop(uid, None)
         if old:
             self.files.delete(old["key"])
+            # 이 사람 사진을 AI 서버에 보낸 녹음이 있으면 사진 없이 다시 보낸다 (AI v0.5.2: 사진 없이 보내면 지움)
+            self._resync_speakers_of(uid)
+
+    def _resync_speakers_of(self, uid: str) -> None:
+        """이 사람이 화자로 연결된 녹음은 AI 서버에 이름·사진을 다시 보내야 한다고 표시한다."""
+        for s in self.sessions.values():
+            for sp in s["speakers"]:
+                if sp["user_id"] == uid:
+                    sp["ai_synced_at"] = None
 
     def delete_photo(self, uid: str) -> None:
         self._user(uid)
@@ -579,7 +590,7 @@ class MockStore:
             "id": sid, "group_id": gid, "created_by": uid, "created_at": now(),
             "duration_limit_sec": None, "status": status, "participants": participants,
             "recording": None, "started_at": None, "ended_at": None,
-            "speakers": [], "candidates": [], "ai_recording_id": None, "analysis_error": None,
+            "speakers": [], "candidates": [], "ai_recording_id": None, "analysis_error": None, "ai_cleanup": None,
         }
         return self._session_view(uid, self.sessions[sid])
 
@@ -604,11 +615,19 @@ class MockStore:
             return False
         self.files.delete(rec["key"])
         rec["deleted_at"] = at or now()
+        self._mark_ai_cleanup(s, "audio")
         return True
+
+    def _mark_ai_cleanup(self, s: dict, kind: str) -> None:
+        """AI 서버 쪽에도 지울 것이 있다고 표시한다. app/ai/runner.py 가 곧 지운다 (꺼져 있으면 다시 시도).
+        audio = 원본만(⑧), all = 녹음과 결과 모두(⑨)."""
+        if s.get("ai_recording_id") and s.get("ai_cleanup") != "all":
+            s["ai_cleanup"] = kind
 
     def _discard(self, s: dict) -> None:
         s["status"] = "discarded"
         self._drop_recording(s)
+        self._mark_ai_cleanup(s, "all")
 
     def consent(self, uid: str, sid: str, agree: bool) -> dict:
         """동의는 본인만 할 수 있다. 전원 동의하면 ready, 한 명이라도 거절하면 폐기."""
@@ -680,6 +699,7 @@ class MockStore:
             raise errors.not_found("삭제할 녹음 원본이 없어요.")
         if s["status"] in ("uploaded", "analyzing"):
             s["status"] = "discarded"
+            self._mark_ai_cleanup(s, "all")
         return self._session_view(uid, s)
 
     def discard_session(self, uid: str, sid: str) -> dict:
@@ -813,8 +833,9 @@ class MockStore:
             if sp["user_id"] and not sp.get("ai_synced_at"):
                 photo = self.photos.get(sp["user_id"])
                 consent = self.agreements.get((sp["user_id"], rules.PHOTO_CONSENT_ITEM))
+                user = self.users[sp["user_id"]]
                 todo.append({"label": sp["label"], "ai_index": sp["ai_index"], "user_id": sp["user_id"],
-                             "name": self.users[sp["user_id"]]["display_name"] or sp["label"],
+                             "name": DELETED_NAME if user["deleted_at"] else (user["display_name"] or sp["label"]),
                              "photo_key": photo["key"] if photo and consent and consent["agreed"] else None})
         return {"ai_recording_id": s["ai_recording_id"], "speakers": todo} if todo else None
 
@@ -826,6 +847,32 @@ class MockStore:
             return False
         sp["ai_synced_at"] = now()
         return True
+
+    # ---- AI 쪽 지우기·사진 회수용 (app/ai/runner.py 의 정리 작업이 부른다)
+    def ai_cleanup_job(self, sid: str) -> dict | None:
+        s = self.sessions.get(sid)
+        if not s or not s.get("ai_cleanup"):
+            return None
+        if not s["ai_recording_id"]:
+            s["ai_cleanup"] = None
+            return None
+        return {"ai_recording_id": s["ai_recording_id"], "kind": s["ai_cleanup"]}
+
+    def finish_ai_cleanup(self, sid: str, kind: str) -> None:
+        s = self.sessions.get(sid)
+        if s and s.get("ai_cleanup") == kind:   # 그사이 all 로 바뀌었으면 그대로 둔다
+            s["ai_cleanup"] = None
+            if kind == "all":
+                s["ai_recording_id"] = None       # AI 쪽에 더는 아무것도 없음
+
+    def ai_cleanup_session_ids(self) -> list[str]:
+        return [sid for sid, s in self.sessions.items() if s.get("ai_cleanup")]
+
+    def ai_resync_session_ids(self) -> list[str]:
+        """사진 회수 등으로 화자 연결을 AI 서버에 다시 보내야 하는 세션."""
+        return [sid for sid, s in self.sessions.items()
+                if s["status"] == "analyzed" and s["ai_recording_id"] and not s.get("ai_cleanup")
+                and any(sp["user_id"] and not sp.get("ai_synced_at") for sp in s["speakers"])]
 
     def speakers_synced(self, sid: str) -> bool:
         s = self.sessions.get(sid)
