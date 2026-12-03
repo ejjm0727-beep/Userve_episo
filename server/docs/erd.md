@@ -207,6 +207,7 @@ erDiagram
         string quote
         string rationale "추천 근거 (모델 추정)"
         string observed_features "관찰된 특징 이름 JSON (웃음·박수 등)"
+        string ai_webtoon_episode_id "AI 서버의 이 장면 웹툰이 지금 어느 회차 것인지"
         string source "ai"
         string model_version
     }
@@ -231,6 +232,11 @@ erDiagram
         datetime created_at
         datetime saved_at
         datetime deleted_at
+        string image_key "2×2 완성 그림 파일 (AI 그림 복사본)"
+        bool image_sample "AI 가 샘플 그림으로 대신했는지"
+        string generation_error "생성 실패 시 앱 문구"
+        int ai_rank "AI 서버의 장면 번호"
+        datetime ai_requested_at
     }
     panels {
         uuid id PK
@@ -239,7 +245,7 @@ erDiagram
         uuid speaker_user_id FK "말하는 사람"
         string dialogue "말풍선 대사"
         string scene_desc
-        string image_key
+        string image_key "컷 그림 파일 (AI 그림 복사본)"
         bool edited_by_user
     }
 ```
