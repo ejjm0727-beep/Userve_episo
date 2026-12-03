@@ -16,7 +16,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from app.ai.client import AiError, AiUnavailable
-from app.ai.mapping import AiFormatError, map_analysis
+from app.ai.mapping import AiFormatError, map_analysis, map_webtoon
+from app.ai.webtoon import copy_images
 from app.core.files import image_type_for
 
 log = logging.getLogger("episo.ai")
@@ -25,6 +26,8 @@ MSG_UNAVAILABLE = "AI 서버에 연결하지 못했어요. 잠시 뒤 다시 시
 MSG_TIMEOUT = "분석이 너무 오래 걸려 멈췄어요. 다시 시도해 주세요."
 MSG_FAILED = "분석에 실패했어요. 다시 시도해 주세요."
 MSG_NO_AUDIO = "녹음 원본이 없어 분석할 수 없어요."
+MSG_WEBTOON_FAILED = "웹툰을 그리지 못했어요. 다시 시도해 주세요."
+MSG_WEBTOON_TIMEOUT = "웹툰이 너무 오래 걸려 멈췄어요. 다시 시도해 주세요."
 
 
 class AnalysisRunner:
@@ -42,6 +45,10 @@ class AnalysisRunner:
         """뒤에서 분석을 진행한다. 같은 세션을 두 번 넣어도 한 번만 돈다."""
         self._start(("analyze", sid), self.run, sid)
 
+    def submit_webtoon(self, eid: str) -> None:
+        """웹툰 그리기를 뒤에서 진행한다 (화자 연결 다시 보내기 → 그리기 요청 → 상태 확인 → 그림 복사)."""
+        self._start(("webtoon", eid), self.run_webtoon, eid)
+
     def submit_speakers(self, sid: str) -> None:
         """화자 연결(이름·사진)을 뒤에서 AI 서버에 보낸다."""
         self._start(("speakers", sid), self.sync_speakers, sid)
@@ -58,7 +65,10 @@ class AnalysisRunner:
         ids = self.store.analyzing_session_ids()
         for sid in ids:
             self.submit(sid)
-        return len(ids)
+        eids = self.store.generating_episode_ids()
+        for eid in eids:
+            self.submit_webtoon(eid)
+        return len(ids) + len(eids)
 
     def shutdown(self) -> None:
         self._pool.shutdown(wait=False, cancel_futures=True)
@@ -71,9 +81,76 @@ class AnalysisRunner:
             log.exception("AI 작업 오류 (%s, 세션 %s)", key[0], sid)
             if key[0] == "analyze":
                 self._fail(sid, None, MSG_FAILED)
+            elif key[0] == "webtoon":
+                self.store.fail_webtoon(sid, MSG_WEBTOON_FAILED)
         finally:
             with self._lock:
                 self._active.discard(key)
+
+    # ------------------------------------------------------------------ 웹툰
+    def run_webtoon(self, eid: str, timeout_sec: float = 10 * 60) -> None:
+        job = self.store.ai_webtoon_job(eid)
+        if job is None:
+            return
+        # AI 는 장면에 나오는 화자가 모두 연결돼 있어야 그린다. 못 보낸 연결이 있으면 지금 보낸다.
+        if not self.sync_speakers(job["session_id"]):
+            self.store.fail_webtoon(eid, MSG_UNAVAILABLE)
+            return
+        rid, rank = job["ai_recording_id"], job["rank"]
+        try:
+            self.ai.start_webtoon(rid, rank, job["style_key"])
+        except AiUnavailable:
+            self.store.fail_webtoon(eid, MSG_UNAVAILABLE)
+            return
+        except AiError as e:
+            log.warning("AI 가 웹툰 요청을 거절 (회차 %s): %s", eid, e)
+            self.store.fail_webtoon(eid, MSG_WEBTOON_FAILED)
+            return
+        deadline, errors = self._clock() + timeout_sec, 0
+        while True:
+            self._sleep(self.poll_sec)
+            if self.store.ai_webtoon_job(eid) is None:     # 기다리는 사이 회차가 지워짐
+                return
+            try:
+                resp = self.ai.get_webtoon(rid, rank)
+                errors = 0
+            except AiUnavailable:
+                errors += 1
+                if errors >= self.max_errors:
+                    self.store.fail_webtoon(eid, MSG_UNAVAILABLE)
+                    return
+                continue
+            except AiError as e:
+                log.warning("AI 웹툰 상태 확인 거절 (회차 %s): %s", eid, e)
+                self.store.fail_webtoon(eid, MSG_WEBTOON_FAILED)
+                return
+            status = resp.get("status")
+            if status == "done":
+                self._finish_webtoon(eid, resp)
+                return
+            if status == "failed":
+                log.warning("AI 웹툰 실패 (회차 %s): %s", eid, resp.get("error"))
+                self.store.fail_webtoon(eid, MSG_WEBTOON_FAILED)
+                return
+            if self._clock() >= deadline:
+                self.store.fail_webtoon(eid, MSG_WEBTOON_TIMEOUT)
+                return
+
+    def _finish_webtoon(self, eid: str, resp: dict) -> None:
+        try:
+            result = map_webtoon(resp)
+            keys = copy_images(self.ai, self.store.files, eid, result)
+        except AiUnavailable:
+            self.store.fail_webtoon(eid, MSG_UNAVAILABLE)
+            return
+        except (AiError, AiFormatError, KeyError, TypeError, ValueError) as e:
+            log.warning("AI 웹툰 결과 처리 실패 (회차 %s): %s", eid, e)
+            self.store.fail_webtoon(eid, MSG_WEBTOON_FAILED)
+            return
+        old = self.store.complete_webtoon(eid, result, keys)
+        stale = old if old is not None else [keys["full"], *keys["panels"].values()]   # 늦었으면 새 파일을 지움
+        for key in stale:
+            self.store.files.delete(key)
 
     # ------------------------------------------------------------------ 화자 연결
     def sync_speakers(self, sid: str, rounds: int = 3) -> bool:

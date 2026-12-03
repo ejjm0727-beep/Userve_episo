@@ -28,7 +28,8 @@ from app.core import errors, files, rules
 from app.db import models as m
 from app.db.base import Base
 from app.mock import seed
-from app.mock.store import check_photo, check_recording, fetch_ai_sample, photo_url
+from app.mock.store import (check_ai_dialogue, check_photo, check_recording, episode_image_url, fetch_ai_sample,
+                            photo_url)
 
 SPEAKER_LABELS = ["A", "B", "C", "D"]
 VISIBILITIES = {"private", "group", "public"}
@@ -970,12 +971,28 @@ class SqlStore:
     def _episode_view(self, uid: str, e: m.Episode) -> dict:
         self.db.flush()
         panels = [{"order": p.panel_order, "speaker_user_id": p.speaker_user_id, "dialogue": p.dialogue,
-                   "scene_desc": p.scene_desc, "image_url": None, "edited_by_user": p.edited_by_user,
+                   "scene_desc": p.scene_desc, "edited_by_user": p.edited_by_user,
+                   "image_url": episode_image_url(e.id, p.image_key, p.panel_order),
                    "speaker_name": self._name_for(uid, p.speaker_user_id) if p.speaker_user_id else None}
                   for p in sorted(e.panels, key=lambda p: p.panel_order)]
         return {"id": e.id, "group_id": e.group_id, "status": e.status, "episode_no": e.episode_no,
                 "title": e.title, "style_key": e.style_key, "visibility": e.visibility,
-                "created_at": iso(e.created_at), "saved_at": iso(e.saved_at), "panels": panels}
+                "created_at": iso(e.created_at), "saved_at": iso(e.saved_at), "panels": panels,
+                "image_url": episode_image_url(e.id, e.image_key),
+                "sample_image": bool(e.image_sample), "error": e.generation_error}
+
+    def _ai_slot_busy(self, sid: str, rank: int, except_eid: str | None = None) -> bool:
+        q = select(func.count()).select_from(m.Episode).where(
+            m.Episode.session_id == sid, m.Episode.ai_rank == rank, m.Episode.status == "generating",
+            m.Episode.deleted_at.is_(None))
+        if except_eid:
+            q = q.where(m.Episode.id != except_eid)
+        return self.db.scalar(q) > 0
+
+    def _ai_current_eid(self, e: m.Episode) -> str | None:
+        """AI 서버는 장면 하나에 웹툰 하나만 들고 있다. 그 그림이 지금 어느 회차 것인지."""
+        cand = self.db.get(m.SceneCandidate, e.scene_candidate_id) if e.scene_candidate_id else None
+        return cand.ai_webtoon_episode_id if cand else None
 
     @transactional
     def create_episode(self, uid: str, sid: str, candidate_id: str, style_key: str) -> dict:
@@ -989,13 +1006,23 @@ class SqlStore:
         speakers = self._speakers(sid)
         if any(sp.user_id is None for sp in speakers):
             raise errors.conflict("목소리 연결을 먼저 완료해 주세요.")
-        label_to_user = {sp.label: sp.user_id for sp in speakers}
-        panels = self._make_panels(label_to_user)
-        for p in panels:
-            p.speaker_user_id = p.speaker_user_id or speakers[0].user_id
+        use_ai = self.ai is not None and bool(s.ai_recording_id)
+        if use_ai and self._ai_slot_busy(sid, cand.rank):
+            raise errors.conflict("이 장면은 지금 웹툰을 그리는 중이에요. 끝난 뒤 다시 시도해 주세요.")
         e = m.Episode(group_id=s.group_id, session_id=sid, scene_candidate_id=candidate_id, title=cand.title[:30],
-                      style_key=style_key, status="ready", visibility=DEFAULT_VISIBILITY, created_by=uid)
-        e.panels = panels
+                      style_key=style_key, status="generating" if use_ai else "ready",
+                      visibility=DEFAULT_VISIBILITY, created_by=uid)
+        if use_ai:   # AI 서버가 뒤에서 그린다 (app/ai/runner.py)
+            e.ai_rank, e.ai_requested_at = cand.rank, utcnow()
+            self.db.add(e)
+            self.db.flush()
+            cand.ai_webtoon_episode_id = e.id
+        else:        # AI_MODE=mock: 예시 4컷으로 바로 ready
+            label_to_user = {sp.label: sp.user_id for sp in speakers}
+            panels = self._make_panels(label_to_user)
+            for p in panels:
+                p.speaker_user_id = p.speaker_user_id or speakers[0].user_id
+            e.panels = panels
         self.db.add(e)
         return self._episode_view(uid, e)
 
@@ -1005,11 +1032,114 @@ class SqlStore:
 
     @transactional
     def retry_episode(self, uid: str, eid: str) -> dict:
+        """실패한 회차 다시 만들기. AI 회차는 저장 전(ready)이면 다시 그리기도 된다 (사람·사진을 바꾼 뒤 등)."""
         e = self._episode(uid, eid)
+        if e.ai_rank is not None and self.ai is not None:
+            if e.status not in ("failed", "ready"):
+                raise errors.conflict("실패했거나 저장 전인 회차만 다시 만들 수 있어요.")
+            if self._ai_slot_busy(e.session_id, e.ai_rank, except_eid=eid):
+                raise errors.conflict("이 장면은 지금 웹툰을 그리는 중이에요. 끝난 뒤 다시 시도해 주세요.")
+            e.status, e.generation_error, e.ai_requested_at = "generating", None, utcnow()
+            cand = self.db.get(m.SceneCandidate, e.scene_candidate_id) if e.scene_candidate_id else None
+            if cand:
+                cand.ai_webtoon_episode_id = e.id
+            return self._episode_view(uid, e)
         if e.status != "failed":
             raise errors.conflict("실패한 회차만 다시 만들 수 있어요.")
         e.status = "ready"
         return self._episode_view(uid, e)
+
+    # ---- AI 웹툰 진행용 (app/ai/runner.py, app/ai/webtoon.py 가 부른다. API 로 열지 않는다)
+    @transactional
+    def ai_webtoon_job(self, eid: str) -> dict | None:
+        e = self.db.get(m.Episode, eid)
+        if e is None or e.deleted_at is not None or e.status != "generating" or e.ai_rank is None:
+            return None
+        s = self.db.get(m.RecordingSession, e.session_id) if e.session_id else None
+        if s is None or not s.ai_recording_id:
+            return None
+        return {"ai_recording_id": s.ai_recording_id, "rank": e.ai_rank, "style_key": e.style_key,
+                "session_id": s.id}
+
+    @transactional
+    def generating_episode_ids(self) -> list[str]:
+        return list(self.db.scalars(select(m.Episode.id).where(
+            m.Episode.status == "generating", m.Episode.ai_rank.is_not(None), m.Episode.deleted_at.is_(None))))
+
+    @transactional
+    def complete_webtoon(self, eid: str, result: dict, keys: dict) -> list[str] | None:
+        """AI 가 그린 4컷과 복사해 둔 그림 파일을 저장한다. 지울 예전 파일 목록, 이미 늦었으면 None."""
+        e = self.db.get(m.Episode, eid)
+        if e is None or e.deleted_at is not None or e.status != "generating":
+            return None
+        label_to_user = {sp.label: sp.user_id for sp in self._speakers(e.session_id)}
+        old = [e.image_key] + [p.image_key for p in e.panels]
+        e.panels.clear()
+        self.db.flush()
+        for p in result["panels"]:
+            e.panels.append(m.Panel(panel_order=p["order"], speaker_user_id=label_to_user.get(p["speaker_label"]),
+                                    dialogue=p["dialogue"], scene_desc="", image_key=keys["panels"][p["order"]]))
+        e.image_key, e.image_sample, e.status, e.generation_error = keys["full"], result["sample"], "ready", None
+        return [k for k in old if k]
+
+    @transactional
+    def fail_webtoon(self, eid: str, message: str) -> bool:
+        e = self.db.get(m.Episode, eid)
+        if e is None or e.status != "generating":
+            return False
+        e.status, e.generation_error = "failed", message[:200]
+        return True
+
+    def episode_image(self, uid: str, eid: str, order: int | None = None) -> tuple[bytes, str]:
+        """회차 그림 (order 없으면 2×2 완성 그림). 그 모임 멤버만. 파일 읽기는 DB 작업 뒤에."""
+        key = self._episode_image_key(uid, eid, order)
+        data = self.files.get(key) if key else None
+        if data is None:
+            raise errors.not_found("그림이 아직 없어요.")
+        return data, files.image_type_for(key)
+
+    @transactional
+    def _episode_image_key(self, uid: str, eid: str, order: int | None) -> str | None:
+        e = self._episode(uid, eid)
+        if order is None:
+            return e.image_key
+        return next((p.image_key for p in e.panels if p.panel_order == order), None)
+
+    @transactional
+    def ai_panel_edit_ref(self, uid: str, eid: str, order: int, dialogue: str | None,
+                          speaker_user_id: str | None) -> dict | None:
+        """AI 로 그린 회차의 대사·인물 수정을 확인하고 AI 서버에 보낼 값을 돌려준다. AI 회차가 아니면 None."""
+        e = self._episode(uid, eid)
+        if e.ai_rank is None:
+            return None
+        if e.status not in ("ready", "saved"):
+            raise errors.conflict("완성된 회차만 수정할 수 있어요.")
+        if not any(p.panel_order == order for p in e.panels):
+            raise errors.not_found("컷 번호는 1~4예요.")
+        if self._ai_current_eid(e) != eid:
+            raise errors.conflict("같은 장면으로 새 웹툰을 만들어서 이 회차의 그림은 더 이상 고칠 수 없어요.")
+        label = None
+        if speaker_user_id is not None:
+            label = next((sp.label for sp in self._speakers(e.session_id) if sp.user_id == speaker_user_id), None)
+            if label is None:
+                raise errors.bad_request("이 대화의 화자로 연결된 사람만 고를 수 있어요.")
+        text = check_ai_dialogue(dialogue)
+        s = self.db.get(m.RecordingSession, e.session_id)
+        return {"ai_recording_id": s.ai_recording_id, "rank": e.ai_rank, "order": order,
+                "text": text, "speaker_label": label}
+
+    @transactional
+    def apply_panel_edit(self, uid: str, eid: str, order: int, dialogue: str | None, speaker_user_id: str | None,
+                         full_key: str, panel_key: str) -> tuple[dict, list[str]]:
+        e = self._episode(uid, eid)
+        panel = next(p for p in e.panels if p.panel_order == order)
+        old = [e.image_key, panel.image_key]
+        if dialogue is not None:
+            panel.dialogue = dialogue.strip()
+        if speaker_user_id is not None:
+            panel.speaker_user_id = speaker_user_id
+        panel.edited_by_user, panel.image_key, e.image_key = True, panel_key, full_key
+        return self._episode_view(uid, e), [k for k in old if k]
 
     @transactional
     def patch_panel(self, uid: str, eid: str, order: int, dialogue: str | None, speaker_user_id: str | None) -> dict:
@@ -1060,7 +1190,10 @@ class SqlStore:
 
     @transactional
     def delete_episode(self, uid: str, eid: str) -> None:
-        self._episode(uid, eid).deleted_at = utcnow()
+        e = self._episode(uid, eid)
+        e.deleted_at = utcnow()
+        for key in [e.image_key] + [p.image_key for p in e.panels]:
+            self.files.delete(key)   # 회차를 지우면 그림 파일도 지운다
 
     # ------------------------------------------------------------------ 7. 아카이브
     @transactional

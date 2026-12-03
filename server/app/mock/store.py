@@ -28,6 +28,27 @@ def photo_url(uid: str, key: str) -> str:
     return f"/v1/users/{uid}/photo?v={key.rsplit('-', 1)[-1].split('.')[0]}"
 
 
+AI_MAX_DIALOGUE = 40   # AI 서버가 말풍선에 넣을 수 있는 길이
+
+
+def check_ai_dialogue(dialogue: str | None) -> str | None:
+    if dialogue is None:
+        return None
+    dialogue = dialogue.strip()
+    if not 1 <= len(dialogue) <= AI_MAX_DIALOGUE:
+        raise errors.bad_request(f"대사는 1~{AI_MAX_DIALOGUE}자로 입력해 주세요.")
+    return dialogue
+
+
+def episode_image_url(eid: str, key: str | None, order: int | None = None) -> str | None:
+    """앱이 회차 그림을 받는 주소 (모임 멤버만). 그림이 바뀌면 v 가 바뀐다."""
+    if not key:
+        return None
+    v = key.rsplit("-", 1)[-1].split(".")[0]
+    path = f"/v1/episodes/{eid}/image" if order is None else f"/v1/episodes/{eid}/panels/{order}/image"
+    return f"{path}?v={v}"
+
+
 def fetch_ai_sample(ai, rid: str, index: int) -> bytes:
     """AI 서버에서 화자 목소리 샘플을 받는다. 앱에는 백엔드를 거쳐 세션 참여자에게만 준다."""
     from app.ai.client import AiError, AiUnavailable
@@ -833,14 +854,33 @@ class MockStore:
         return e
 
     def _episode_view(self, uid: str, e: dict) -> dict:
-        panels = [dict(p, speaker_name=self._name_for(uid, p["speaker_user_id"]) if p["speaker_user_id"] else None)
+        panels = [{"order": p["order"], "speaker_user_id": p["speaker_user_id"], "dialogue": p["dialogue"],
+                   "scene_desc": p["scene_desc"], "edited_by_user": p["edited_by_user"],
+                   "image_url": episode_image_url(e["id"], p.get("image_key"), p["order"]),
+                   "speaker_name": self._name_for(uid, p["speaker_user_id"]) if p["speaker_user_id"] else None}
                   for p in e["panels"]]
         return {"id": e["id"], "group_id": e["group_id"], "status": e["status"], "episode_no": e["episode_no"],
                 "title": e["title"], "style_key": e["style_key"], "visibility": e["visibility"],
-                "created_at": e["created_at"], "saved_at": e["saved_at"], "panels": panels}
+                "created_at": e["created_at"], "saved_at": e["saved_at"], "panels": panels,
+                "image_url": episode_image_url(e["id"], e.get("image_key")),
+                "sample_image": bool(e.get("image_sample")), "error": e.get("error")}
+
+    def _ai_slot_busy(self, sid: str, rank: int, except_eid: str | None = None) -> bool:
+        return any(e["session_id"] == sid and e.get("ai_rank") == rank and e["status"] == "generating"
+                   and not e["deleted_at"] and e["id"] != except_eid for e in self.episodes.values())
+
+    def _candidate(self, e: dict) -> dict | None:
+        s = self.sessions.get(e["session_id"] or "")
+        return next((c for c in s["candidates"] if c["id"] == e["scene_candidate_id"]), None) if s else None
+
+    def _ai_current_eid(self, e: dict) -> str | None:
+        """AI 서버는 장면 하나에 웹툰 하나만 들고 있다. 그 그림이 지금 어느 회차 것인지."""
+        cand = self._candidate(e)
+        return cand.get("ai_webtoon_episode_id") if cand else None
 
     def create_episode(self, uid: str, sid: str, candidate_id: str, style_key: str) -> dict:
-        """목업: 바로 ready 상태로 4컷을 만든다 (실제로는 AI 생성 작업을 걸고 generating 으로 시작)."""
+        """AI 로 분석한 세션이면 generating 으로 만들고 app/ai/runner.py 가 뒤에서 그린다.
+        아니면(AI_MODE=mock) 예시 4컷으로 바로 ready."""
         s = self._analyzed(uid, sid)
         cand = next((c for c in s["candidates"] if c["id"] == candidate_id), None)
         if not cand:
@@ -849,29 +889,128 @@ class MockStore:
             raise errors.bad_request("없는 그림체예요.")
         if any(sp["user_id"] is None for sp in s["speakers"]):
             raise errors.conflict("목소리 연결을 먼저 완료해 주세요.")
-        label_to_user = {sp["label"]: sp["user_id"] for sp in s["speakers"]}
-        fallback = s["speakers"][0]["user_id"]
-        panels = self._make_panels(label_to_user)
-        for p in panels:
-            p["speaker_user_id"] = p["speaker_user_id"] or fallback
+        use_ai = self.ai is not None and s["ai_recording_id"]
+        if use_ai and self._ai_slot_busy(sid, cand["rank"]):
+            raise errors.conflict("이 장면은 지금 웹툰을 그리는 중이에요. 끝난 뒤 다시 시도해 주세요.")
+        panels = []
+        if not use_ai:
+            label_to_user = {sp["label"]: sp["user_id"] for sp in s["speakers"]}
+            fallback = s["speakers"][0]["user_id"]
+            panels = self._make_panels(label_to_user)
+            for p in panels:
+                p["speaker_user_id"] = p["speaker_user_id"] or fallback
         eid = new_id()
         self.episodes[eid] = {
             "id": eid, "group_id": s["group_id"], "session_id": sid, "scene_candidate_id": candidate_id,
-            "episode_no": None, "title": cand["title"], "style_key": style_key, "status": "ready",
+            "episode_no": None, "title": cand["title"][:30], "style_key": style_key,
+            "status": "generating" if use_ai else "ready",
             "visibility": DEFAULT_VISIBILITY, "created_by": uid, "created_at": now(), "saved_at": None,
-            "deleted_at": None, "panels": panels,
+            "deleted_at": None, "panels": panels, "image_key": None, "image_sample": None, "error": None,
+            "ai_rank": cand["rank"] if use_ai else None, "ai_requested_at": now() if use_ai else None,
         }
+        if use_ai:
+            cand["ai_webtoon_episode_id"] = eid
         return self._episode_view(uid, self.episodes[eid])
 
     def get_episode(self, uid: str, eid: str) -> dict:
         return self._episode_view(uid, self._episode(uid, eid))
 
     def retry_episode(self, uid: str, eid: str) -> dict:
+        """실패한 회차 다시 만들기. AI 회차는 저장 전(ready)이면 다시 그리기도 된다 (사람·사진을 바꾼 뒤 등)."""
         e = self._episode(uid, eid)
+        if e.get("ai_rank") is not None and self.ai is not None:
+            if e["status"] not in ("failed", "ready"):
+                raise errors.conflict("실패했거나 저장 전인 회차만 다시 만들 수 있어요.")
+            if self._ai_slot_busy(e["session_id"], e["ai_rank"], except_eid=eid):
+                raise errors.conflict("이 장면은 지금 웹툰을 그리는 중이에요. 끝난 뒤 다시 시도해 주세요.")
+            e["status"], e["error"], e["ai_requested_at"] = "generating", None, now()
+            cand = self._candidate(e)
+            if cand:
+                cand["ai_webtoon_episode_id"] = eid
+            return self._episode_view(uid, e)
         if e["status"] != "failed":
             raise errors.conflict("실패한 회차만 다시 만들 수 있어요.")
         e["status"] = "ready"
         return self._episode_view(uid, e)
+
+    # ---- AI 웹툰 진행용 (app/ai/runner.py, app/ai/webtoon.py 가 부른다. API 로 열지 않는다)
+    def ai_webtoon_job(self, eid: str) -> dict | None:
+        e = self.episodes.get(eid)
+        if not e or e["deleted_at"] or e["status"] != "generating" or e.get("ai_rank") is None:
+            return None
+        s = self.sessions.get(e["session_id"] or "")
+        if not s or not s["ai_recording_id"]:
+            return None
+        return {"ai_recording_id": s["ai_recording_id"], "rank": e["ai_rank"], "style_key": e["style_key"],
+                "session_id": s["id"]}
+
+    def generating_episode_ids(self) -> list[str]:
+        return [eid for eid, e in self.episodes.items()
+                if e["status"] == "generating" and e.get("ai_rank") is not None and not e["deleted_at"]]
+
+    def complete_webtoon(self, eid: str, result: dict, keys: dict) -> list[str] | None:
+        """AI 가 그린 4컷과 복사해 둔 그림 파일을 저장한다. 지울 예전 파일 목록, 이미 늦었으면 None."""
+        if self.ai_webtoon_job(eid) is None:
+            return None
+        e = self.episodes[eid]
+        label_to_user = {sp["label"]: sp["user_id"] for sp in self.sessions[e["session_id"]]["speakers"]}
+        old = [e["image_key"]] + [p.get("image_key") for p in e["panels"]]
+        e["panels"] = [{"order": p["order"], "speaker_user_id": label_to_user.get(p["speaker_label"]),
+                        "dialogue": p["dialogue"], "scene_desc": "", "image_key": keys["panels"][p["order"]],
+                        "edited_by_user": False} for p in result["panels"]]
+        e["image_key"], e["image_sample"], e["status"], e["error"] = keys["full"], result["sample"], "ready", None
+        return [k for k in old if k]
+
+    def fail_webtoon(self, eid: str, message: str) -> bool:
+        e = self.episodes.get(eid)
+        if not e or e["status"] != "generating":
+            return False
+        e["status"], e["error"] = "failed", message[:200]
+        return True
+
+    def episode_image(self, uid: str, eid: str, order: int | None = None) -> tuple[bytes, str]:
+        """회차 그림 (order 없으면 2×2 완성 그림). 그 모임 멤버만."""
+        e = self._episode(uid, eid)
+        key = e.get("image_key") if order is None else next(
+            (p.get("image_key") for p in e["panels"] if p["order"] == order), None)
+        data = self.files.get(key) if key else None
+        if data is None:
+            raise errors.not_found("그림이 아직 없어요.")
+        return data, files.image_type_for(key)
+
+    def ai_panel_edit_ref(self, uid: str, eid: str, order: int, dialogue: str | None,
+                          speaker_user_id: str | None) -> dict | None:
+        """AI 로 그린 회차의 대사·인물 수정을 확인하고 AI 서버에 보낼 값을 돌려준다. AI 회차가 아니면 None."""
+        e = self._episode(uid, eid)
+        if e.get("ai_rank") is None:
+            return None
+        if e["status"] not in ("ready", "saved"):
+            raise errors.conflict("완성된 회차만 수정할 수 있어요.")
+        if not any(p["order"] == order for p in e["panels"]):
+            raise errors.not_found("컷 번호는 1~4예요.")
+        if self._ai_current_eid(e) != eid:
+            raise errors.conflict("같은 장면으로 새 웹툰을 만들어서 이 회차의 그림은 더 이상 고칠 수 없어요.")
+        s = self.sessions[e["session_id"]]
+        label = None
+        if speaker_user_id is not None:
+            label = next((sp["label"] for sp in s["speakers"] if sp["user_id"] == speaker_user_id), None)
+            if label is None:
+                raise errors.bad_request("이 대화의 화자로 연결된 사람만 고를 수 있어요.")
+        text = check_ai_dialogue(dialogue)
+        return {"ai_recording_id": s["ai_recording_id"], "rank": e["ai_rank"], "order": order,
+                "text": text, "speaker_label": label}
+
+    def apply_panel_edit(self, uid: str, eid: str, order: int, dialogue: str | None, speaker_user_id: str | None,
+                         full_key: str, panel_key: str) -> tuple[dict, list[str]]:
+        e = self._episode(uid, eid)
+        panel = next(p for p in e["panels"] if p["order"] == order)
+        old = [e["image_key"], panel.get("image_key")]
+        if dialogue is not None:
+            panel["dialogue"] = dialogue.strip()
+        if speaker_user_id is not None:
+            panel["speaker_user_id"] = speaker_user_id
+        panel["edited_by_user"], panel["image_key"], e["image_key"] = True, panel_key, full_key
+        return self._episode_view(uid, e), [k for k in old if k]
 
     def patch_panel(self, uid: str, eid: str, order: int, dialogue: str | None, speaker_user_id: str | None) -> dict:
         e = self._episode(uid, eid)
@@ -918,7 +1057,10 @@ class MockStore:
         return self._episode_view(uid, e)
 
     def delete_episode(self, uid: str, eid: str) -> None:
-        self._episode(uid, eid)["deleted_at"] = now()
+        e = self._episode(uid, eid)
+        e["deleted_at"] = now()
+        for key in [e.get("image_key")] + [p.get("image_key") for p in e["panels"]]:
+            self.files.delete(key)   # 회차를 지우면 그림 파일도 지운다
 
     # ------------------------------------------------------------------ 7. 아카이브
     def archive(self, uid: str, q: str | None) -> list[dict]:

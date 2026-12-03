@@ -38,6 +38,23 @@ def to_label(ai_label: str) -> str:
     return label
 
 
+def map_webtoon(resp: dict) -> dict:
+    """status 가 done 인 ⑥ 응답을 저장할 모양으로. 컷은 1~4 네 개여야 한다."""
+    panels = []
+    for p in resp.get("panels") or []:
+        speaker = p.get("speaker")
+        panels.append({"order": int(p["panel"]), "dialogue": (p.get("text") or "")[:100],
+                       "speaker_label": to_label(speaker) if speaker else None,
+                       "image_url": p.get("image_url")})
+    panels.sort(key=lambda p: p["order"])
+    if [p["order"] for p in panels] != [1, 2, 3, 4]:
+        raise AiFormatError("웹툰 컷은 1~4 네 개여야 해요")
+    if not resp.get("image_url") or any(not p["image_url"] for p in panels):
+        raise AiFormatError("웹툰 그림 주소가 없어요")
+    return {"title": (resp.get("title") or "")[:30], "sample": bool(resp.get("sample")),
+            "image_url": resp["image_url"], "panels": panels}
+
+
 def map_analysis(resp: dict) -> dict:
     """status 가 done 인 ② 응답을 저장할 모양으로 바꾼다."""
     speakers = []

@@ -258,6 +258,8 @@ class SceneCandidate(Base):
     rationale: Mapped[str] = mapped_column(Text, nullable=False)
     # 관찰된 특징 이름 (웃음·박수·감탄사·음높이·발화 속도) JSON 목록. 판단 값이 아니라 관찰한 것만
     observed_features: Mapped[str | None] = mapped_column(String(255))
+    # AI 서버는 장면 하나에 웹툰 하나만 들고 있다. 그 그림이 지금 어느 회차 것인지
+    ai_webtoon_episode_id: Mapped[str | None] = mapped_column(String(36))
     source: Mapped[str] = mapped_column(String(20), default="ai", nullable=False)
     model_version: Mapped[str] = mapped_column(String(50), nullable=False)
 
@@ -297,6 +299,12 @@ class Episode(Base):
     created_at: Mapped[datetime] = created_at()
     saved_at: Mapped[datetime | None] = mapped_column(TS)
     deleted_at: Mapped[datetime | None] = mapped_column(TS)
+    # AI 로 그린 회차: 2×2 완성 그림 파일, 샘플 그림 여부, 실패 문구, AI 장면 번호, 마지막으로 그리기를 요청한 시각
+    image_key: Mapped[str | None] = mapped_column(String(255))
+    image_sample: Mapped[bool | None] = mapped_column(Boolean)
+    generation_error: Mapped[str | None] = mapped_column(String(200))
+    ai_rank: Mapped[int | None] = mapped_column(Integer)
+    ai_requested_at: Mapped[datetime | None] = mapped_column(TS)
 
     panels: Mapped[list[Panel]] = relationship(back_populates="episode", cascade="all, delete-orphan",
                                                order_by="Panel.panel_order")

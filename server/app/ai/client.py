@@ -77,6 +77,22 @@ class HttpAiClient:
         res = self._call("GET", f"/recordings/{rid}/speakers/{index}/sample.wav", ok=(200, 404, 410))
         return res.content if res.status_code == 200 else None
 
+    # ⑤ 웹툰 만들기 시작 / ⑥ 상태·결과 / ⑦ 대사·인물 수정 (그림은 다시 그리지 않고 글자만)
+    def start_webtoon(self, rid: str, rank: int, style: str) -> dict:
+        return self._call("POST", f"/recordings/{rid}/scenes/{rank}/webtoon", json={"style": style}).json()
+
+    def get_webtoon(self, rid: str, rank: int) -> dict:
+        return self._call("GET", f"/recordings/{rid}/scenes/{rank}/webtoon").json()
+
+    def patch_webtoon_panel(self, rid: str, rank: int, panel: int, text: str | None = None,
+                            speaker: str | None = None) -> dict:
+        body = {k: v for k, v in (("text", text), ("speaker", speaker)) if v is not None}
+        return self._call("PATCH", f"/recordings/{rid}/scenes/{rank}/webtoon/panels/{panel}", json=body).json()
+
+    # 그림 파일 받기 (⑥의 image_url 경로 그대로)
+    def download(self, path: str) -> bytes:
+        return self._call("GET", path, ok=(200,), timeout=self._upload_timeout).content
+
     # ⑧ 원본만 지우기 / ⑨ 녹음과 결과 모두 지우기. 이미 없으면(404) 지운 것으로 본다.
     def delete_audio(self, rid: str) -> None:
         self._call("DELETE", f"/recordings/{rid}/audio", ok=(200, 404))

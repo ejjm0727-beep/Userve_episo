@@ -219,28 +219,40 @@ GET /v1/sessions/{id}/candidates →
 | 메서드 | 경로 | 화면 | 설명 |
 |---|---|---|---|
 | GET | `/v1/comic-styles` | 그림체 고르기 | 그림체 목록 (데이터로 관리) |
-| POST | `/v1/sessions/{id}/episodes` | 그림체 고르기 → 생성 중 | `{ "candidate_id", "style_key" }` → `202` + 회차 ID |
-| GET | `/v1/episodes/{id}` | 생성 중·완성된 웹툰·웹툰 보기 | 상태와 4컷 |
-| POST | `/v1/episodes/{id}/retry` | AI 오류 화면 | 생성 재시도 |
-| PATCH | `/v1/episodes/{id}/panels/{order}` | 패널 수정 | `{ "dialogue", "speaker_user_id" }` (order = 1~4) |
+| POST | `/v1/sessions/{id}/episodes` | 그림체 고르기 → 생성 중 | `{ "candidate_id", "style_key" }` → `202` + 회차. AI 연결 시 `generating`으로 시작하고 서버가 뒤에서 AI에 그리기를 요청한다 (약 30~50초). 같은 장면이 그리는 중이면 409 |
+| GET | `/v1/episodes/{id}` | 생성 중·완성된 웹툰·웹툰 보기 | 상태와 4컷. 생성 중에는 **3초마다** 조회 → `ready`면 완성 화면, `failed`면 `error` 문구 + 다시 만들기 |
+| GET | `/v1/episodes/{id}/image` | 완성된 웹툰·웹툰 보기 | 2×2 완성 그림 PNG (번호·말풍선·이름표 포함). **모임 멤버만**, 로그인 토큰 필요 |
+| GET | `/v1/episodes/{id}/panels/{order}/image` | 패널 수정 | 컷 하나 그림 PNG. 모임 멤버만 |
+| POST | `/v1/episodes/{id}/retry` | AI 오류 화면 | 다시 만들기. 실패한 회차, 또는 AI 회차는 저장 전(`ready`)이면 다시 그리기 (사람·사진을 바꾼 뒤 등) |
+| PATCH | `/v1/episodes/{id}/panels/{order}` | 패널 수정 | `{ "dialogue", "speaker_user_id" }` (order = 1~4). AI 회차는 대사 **40자 이하**, 인물은 이 대화의 화자로 연결된 사람만. 그림은 다시 그리지 않고 글자만 바꿔 1초 안팎에 반영 (그림 주소의 `v`가 바뀜). AI 서버가 꺼져 있으면 503 `AI_UNAVAILABLE` |
 | POST | `/v1/episodes/{id}/save` | 완성된 웹툰 → 저장 완료 | 확정 저장. 이때 모임 회차 번호가 붙는다 |
 | PATCH | `/v1/episodes/{id}` | (추가 예정) | 제목, 공개 범위 `visibility` 변경 (기본 `group`) |
 | DELETE | `/v1/episodes/{id}` | 웹툰 보기 🗑 | 회차 삭제 (번호는 재사용 안 함) |
 
 회차 상태: `generating → ready(생성 완료, 저장 전) → saved` · 실패 시 `failed`
 
+- AI 그림은 완성되는 즉시 백엔드 저장소로 복사한다 (AI 서버는 집 PC라 꺼질 수 있음). 저장(`save`)과 그 뒤 보기는 AI 서버가 꺼져 있어도 된다.
+- AI 서버는 장면 하나에 웹툰 하나만 들고 있다. 같은 장면으로 새 회차를 만들면, 예전 회차의 그림은 그대로 남지만 **대사 수정은 새 회차만** 된다 (예전 회차는 409).
+- 회차를 지우면 그림 파일도 지운다.
+
 ```json
 GET /v1/episodes/{id} →
 { "id": "…", "group_id": "…", "status": "ready", "episode_no": null,
   "title": "비 오는 날의 우산 작전", "style_key": "retro-anime",
   "visibility": "group", "created_at": "…",
+  "image_url": "/v1/episodes/…/image?v=3f9a1c2e", "sample_image": false, "error": null,
   "panels": [
     { "order": 1, "speaker_user_id": "…", "speaker_name": "민지",
-      "dialogue": "비 온다! 우산 있는 사람?", "image_url": "…", "edited_by_user": false },
+      "dialogue": "비 온다! 우산 있는 사람?", "image_url": "/v1/episodes/…/panels/1/image?v=3f9a1c2e",
+      "edited_by_user": false },
     { "order": 2, "speaker_user_id": "…", "speaker_name": "소연",
-      "dialogue": "내 우산에 셋 다 들어와!", "image_url": "…", "edited_by_user": false }
+      "dialogue": "내 우산에 셋 다 들어와!", "image_url": "/v1/episodes/…/panels/2/image?v=3f9a1c2e",
+      "edited_by_user": false }
   ] }
 ```
+- `image_url`은 서버 주소 뒤에 붙이는 경로다. 받을 때 로그인 토큰(`Authorization`)을 붙인다. `null`이면 아직 그림이 없다 (생성 중, 또는 AI_MODE=mock의 예시 회차).
+- `sample_image: true`면 그림 AI를 못 써서 AI 서버가 샘플 그림으로 대신 그렸다는 뜻이다. 앱에서 안내하거나 다시 만들기를 권할 수 있다.
+- `error`: `failed`일 때 앱에 보여 줄 문구.
 
 ## 7. 아카이브 (만화책 · 차례)
 
