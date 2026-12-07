@@ -32,6 +32,16 @@ async def purge_loop(store: Store, interval_sec: int) -> None:
         await asyncio.sleep(interval_sec)
 
 
+async def ai_sweep_loop(runner, interval_sec: int) -> None:
+    """AI 서버 쪽 지우기·사진 회수를 주기적으로 다시 시도한다 (AI 서버가 꺼져 있었거나 처리 중이었을 때)."""
+    while True:
+        try:
+            await asyncio.to_thread(runner.sweep)
+        except Exception:
+            log.exception("AI 정리 작업 오류")
+        await asyncio.sleep(interval_sec)
+
+
 def make_store(settings) -> Store:
     """설정 STORE 에 따라 저장소를 고른다. mock = 메모리, db = MySQL."""
     if settings.store == "db":
@@ -77,13 +87,18 @@ def create_app(store: Store | None = None, ai=None, runner=None) -> FastAPI:
         task = None
         if settings.purge_interval_sec > 0:
             task = asyncio.create_task(purge_loop(store, settings.purge_interval_sec))
+        sweep_task = None
         if runner is not None:
             resumed = await asyncio.to_thread(runner.resume)
             if resumed:
                 log.info("분석 중이던 세션 %d개를 이어서 확인", resumed)
+            if settings.ai_sweep_interval_sec > 0:
+                sweep_task = asyncio.create_task(ai_sweep_loop(runner, settings.ai_sweep_interval_sec))
         yield
         if task:
             task.cancel()
+        if sweep_task:
+            sweep_task.cancel()
         if runner is not None:
             runner.shutdown()
 
@@ -92,6 +107,15 @@ def create_app(store: Store | None = None, ai=None, runner=None) -> FastAPI:
                   description=f"저장소: {settings.store} — 데이터는 {where}. 녹음·사진 파일은 STORE=db 면 STORAGE_DIR 폴더, mock 이면 메모리에 둡니다. 분석: {'AI 서버(' + settings.ai_base_url + ')' if ai else '예시 결과(AI_MODE=mock)'}. 웹툰 생성은 아직 예시 결과입니다.")
     app.state.store = store
     app.state.ai_runner = runner
+
+    if runner is not None:
+        @app.middleware("http")
+        async def kick_ai_sweep(request, call_next):
+            """지우기·탈퇴·사진 변경 같은 요청이 끝나면 AI 쪽 정리를 바로 한 번 돌린다 (30초를 기다리지 않게)."""
+            response = await call_next(request)
+            if request.method != "GET" and response.status_code < 400:
+                runner.submit_sweep()
+            return response
 
     @app.exception_handler(ApiError)
     async def api_error_handler(_: Request, exc: ApiError):
