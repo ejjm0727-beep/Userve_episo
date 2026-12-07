@@ -28,6 +28,9 @@ class Settings(BaseSettings):
     ai_mode: str = "mock"
     # AI 쪽 지우기(원본 삭제·폐기·탈퇴)와 사진 회수를 다시 시도하는 간격. 0 이면 끔
     ai_sweep_interval_sec: int = 30
+    # 앱을 웹(브라우저)으로 띄울 때 서버를 부를 수 있는 주소 (쉼표로 여러 개). 휴대폰 앱은 필요 없다.
+    # 개발(local/test)에서는 localhost 와 Cloudflare 임시 주소(https://….trycloudflare.com)를 자동 허용한다.
+    cors_origins: str = ""
 
 
 @lru_cache

@@ -15,6 +15,8 @@ from app.mock.store import MockStore
 Store = MockStore  # SqlStore 도 같은 메서드를 가진다 (app/db/store.py)
 
 DEV_ENVS = {"local", "test"}
+# 개발 중에 허용하는 웹 주소: 내 PC(localhost)와 Cloudflare 임시 터널(폰 시험용, https)
+DEV_ORIGIN_REGEX = r"http://(localhost|127\.0\.0\.1)(:\d+)?|https://[a-z0-9-]+\.trycloudflare\.com"
 log = logging.getLogger("episo")
 
 
@@ -126,10 +128,14 @@ def create_app(store: Store | None = None, ai=None, runner=None) -> FastAPI:
         message = f"입력값을 확인해 주세요: {where}" if where else "입력값을 확인해 주세요."
         return JSONResponse(status_code=400, content={"error": {"code": "VALIDATION_ERROR", "message": message}})
 
-    if settings.app_env in DEV_ENVS:
-        # 로컬에서 Flutter 웹(크롬)으로 붙여 볼 수 있게 허용. 배포 환경에서는 열지 않는다.
-        app.add_middleware(CORSMiddleware, allow_origin_regex=r"http://(localhost|127\.0\.0\.1)(:\d+)?",
+    # 앱을 웹(브라우저)으로 띄울 때만 필요하다 (휴대폰 앱은 CORS 와 상관없음)
+    origins = [o.strip().rstrip("/") for o in settings.cors_origins.split(",") if o.strip()]
+    dev = settings.app_env in DEV_ENVS
+    if origins or dev:
+        app.add_middleware(CORSMiddleware, allow_origins=origins,
+                           allow_origin_regex=DEV_ORIGIN_REGEX if dev else None,
                            allow_methods=["*"], allow_headers=["*"])
+    if dev:
         app.include_router(dev_router)
 
     app.include_router(api_router)

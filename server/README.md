@@ -105,7 +105,8 @@ SECRET_KEY=아무거나-긴-무작위-문자열
 > MySQL에서 직접 SQL을 쓸 때 `groups`, `rank`, `key` 는 예약어라 백틱으로 감싼다: ``SELECT * FROM `groups`;``
 
 ## 지금 단계: 목업 API
-- 명세: [`docs/api.md`](docs/api.md) · 데이터 구조: [`docs/erd.md`](docs/erd.md)
+- 명세: [`docs/api.md`](docs/api.md) · 데이터 구조: [`docs/erd.md`](docs/erd.md) · **앱 연동 안내(프론트용): [`docs/app-guide.md`](docs/app-guide.md)**
+- 실제 폰에서 시험: `uvicorn app.main:app --host 0.0.0.0 --port 8000` 후 다른 터미널에서 `cloudflared tunnel --url http://localhost:8000` → 나온 `https://….trycloudflare.com` 을 앱의 `API_BASE_URL` 로 (시험이 끝나면 끄기)
 - 서버를 켜고 http://127.0.0.1:8000/docs 에서 모든 API를 눌러 볼 수 있습니다.
 - 데이터는 **메모리에만** 있고, 서버를 다시 켜면 처음 상태로 돌아갑니다.
 - 처음 `POST /v1/auth/device` 로 계정을 만들면 앱 예시 화면과 같은 친구·모임·회차가 붙어 있습니다.
