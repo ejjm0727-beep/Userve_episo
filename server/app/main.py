@@ -104,7 +104,7 @@ def create_app(store: Store | None = None, ai=None, runner=None) -> FastAPI:
 
     where = "MySQL 에 저장됩니다" if settings.store == "db" else "메모리에만 있고 서버를 다시 켜면 처음 상태로 돌아갑니다"
     app = FastAPI(title="episo API", version="0.1.0", lifespan=lifespan,
-                  description=f"저장소: {settings.store} — 데이터는 {where}. 녹음·사진 파일은 STORE=db 면 STORAGE_DIR 폴더, mock 이면 메모리에 둡니다. 분석: {'AI 서버(' + settings.ai_base_url + ')' if ai else '예시 결과(AI_MODE=mock)'}. 웹툰 생성은 아직 예시 결과입니다.")
+                  description=f"저장소: {settings.store} — 데이터는 {where}. 녹음·사진 파일은 STORE=db 면 STORAGE_DIR 폴더, mock 이면 메모리에 둡니다. 분석·웹툰: {'AI 서버(' + settings.ai_base_url + ')' if ai else '예시 결과(AI_MODE=mock)'}. 로그인이 필요한 API는 오른쪽 위 Authorize 에 access_token 을 한 번 넣으면 모두 적용됩니다.")
     app.state.store = store
     app.state.ai_runner = runner
 
