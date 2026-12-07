@@ -168,6 +168,8 @@ class RecordingSession(Base):
     # AI 서버 쪽 녹음 id (분석·웹툰·삭제 요청에 씀). 분석 실패 시 앱에 보일 문구
     ai_recording_id: Mapped[str | None] = mapped_column(String(40))
     analysis_error: Mapped[str | None] = mapped_column(String(200))
+    # AI 서버 쪽에서도 지워야 할 것: audio = 원본만(⑧), all = 녹음과 결과 모두(⑨). 지우면 None
+    ai_cleanup: Mapped[str | None] = mapped_column(String(10))
 
     participants: Mapped[list[SessionParticipant]] = relationship(back_populates="session", cascade="all, delete-orphan")
 

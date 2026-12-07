@@ -157,6 +157,7 @@ erDiagram
         datetime ended_at
         string ai_recording_id "AI 서버 쪽 녹음 id"
         string analysis_error "분석 실패 시 앱 문구"
+        string ai_cleanup "AI 쪽에서 지울 것: audio | all (지우면 비움)"
     }
     session_participants {
         uuid session_id PK

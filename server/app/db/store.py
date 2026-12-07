@@ -21,14 +21,14 @@ import wave
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 
-from sqlalchemy import Engine, delete, func, or_, select
+from sqlalchemy import Engine, delete, func, or_, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core import errors, files, rules
 from app.db import models as m
 from app.db.base import Base
 from app.mock import seed
-from app.mock.store import (check_ai_dialogue, check_photo, check_recording, episode_image_url, fetch_ai_sample,
+from app.mock.store import (DELETED_NAME, check_ai_dialogue, check_photo, check_recording, episode_image_url, fetch_ai_sample,
                             photo_url)
 
 SPEAKER_LABELS = ["A", "B", "C", "D"]
@@ -221,6 +221,8 @@ class SqlStore:
             photo.deleted_at = utcnow()
             if withdrawn:
                 photo.withdrawn_at = photo.deleted_at
+            # 이 사람 사진을 AI 서버에 보낸 녹음이 있으면 사진 없이 다시 보낸다 (AI v0.5.2: 사진 없이 보내면 지움)
+            self.db.execute(update(m.Speaker).where(m.Speaker.user_id == uid).values(ai_synced_at=None))
 
     def _share_group(self, a: str, b: str) -> bool:
         mine = select(m.GroupMember.group_id).where(m.GroupMember.user_id == a, m.GroupMember.status == "joined")
@@ -312,6 +314,7 @@ class SqlStore:
         self._drop_photo(uid, withdrawn=False)
         ts = aware(consent.agreed_at)
         self.db.add(m.ProfilePhoto(user_id=uid, storage_key=key, ai_reference_consented_at=ts))
+        self.db.execute(update(m.Speaker).where(m.Speaker.user_id == uid).values(ai_synced_at=None))  # 새 사진을 AI 에도
         self.db.flush()
         self.files.put(key, data)   # DB 기록이 문제없을 때만 파일을 쓴다
         return {"photo_url": photo_url(uid, key), "ai_reference_consented_at": iso(ts)}
@@ -660,11 +663,20 @@ class SqlStore:
             return False
         self.files.delete(rec.storage_key)
         rec.deleted_at = at or utcnow()
+        self._mark_ai_cleanup(self.db.get(m.RecordingSession, rec.session_id), "audio")
         return True
+
+    @staticmethod
+    def _mark_ai_cleanup(s: m.RecordingSession | None, kind: str) -> None:
+        """AI 서버 쪽에도 지울 것이 있다고 표시한다. app/ai/runner.py 가 곧 지운다 (꺼져 있으면 다시 시도).
+        audio = 원본만(⑧), all = 녹음과 결과 모두(⑨)."""
+        if s is not None and s.ai_recording_id and s.ai_cleanup != "all":
+            s.ai_cleanup = kind
 
     def _discard(self, s: m.RecordingSession) -> None:
         s.status = "discarded"
         self._drop_recording(self._recording(s.id))
+        self._mark_ai_cleanup(s, "all")
 
     @transactional
     def consent(self, uid: str, sid: str, agree: bool) -> dict:
@@ -740,6 +752,7 @@ class SqlStore:
             raise errors.not_found("삭제할 녹음 원본이 없어요.")
         if s.status in ("uploaded", "analyzing"):
             s.status = "discarded"
+            self._mark_ai_cleanup(s, "all")
         return self._session_view(uid, s)
 
     @transactional
@@ -921,8 +934,9 @@ class SqlStore:
                 u = self.db.get(m.User, sp.user_id)
                 photo = self._photo(sp.user_id)
                 consent = self.db.get(m.UserAgreement, (sp.user_id, rules.PHOTO_CONSENT_ITEM))
+                name = DELETED_NAME if u is None or u.deleted_at else (u.display_name or sp.label)
                 todo.append({"label": sp.label, "ai_index": sp.ai_index, "user_id": sp.user_id,
-                             "name": (u.display_name if u else "") or sp.label,
+                             "name": name,
                              "photo_key": photo.storage_key if photo and consent and consent.agreed else None})
         return {"ai_recording_id": s.ai_recording_id, "speakers": todo} if todo else None
 
@@ -933,6 +947,38 @@ class SqlStore:
             return False
         sp.ai_synced_at = utcnow()
         return True
+
+    # ---- AI 쪽 지우기·사진 회수용 (app/ai/runner.py 의 정리 작업이 부른다)
+    @transactional
+    def ai_cleanup_job(self, sid: str) -> dict | None:
+        s = self.db.get(m.RecordingSession, sid)
+        if s is None or not s.ai_cleanup:
+            return None
+        if not s.ai_recording_id:
+            s.ai_cleanup = None
+            return None
+        return {"ai_recording_id": s.ai_recording_id, "kind": s.ai_cleanup}
+
+    @transactional
+    def finish_ai_cleanup(self, sid: str, kind: str) -> None:
+        s = self.db.get(m.RecordingSession, sid)
+        if s is not None and s.ai_cleanup == kind:   # 그사이 all 로 바뀌었으면 그대로 둔다
+            s.ai_cleanup = None
+            if kind == "all":
+                s.ai_recording_id = None              # AI 쪽에 더는 아무것도 없음
+
+    @transactional
+    def ai_cleanup_session_ids(self) -> list[str]:
+        return list(self.db.scalars(select(m.RecordingSession.id).where(m.RecordingSession.ai_cleanup.is_not(None))))
+
+    @transactional
+    def ai_resync_session_ids(self) -> list[str]:
+        """사진 회수 등으로 화자 연결을 AI 서버에 다시 보내야 하는 세션."""
+        return list(self.db.scalars(
+            select(m.RecordingSession.id).join(m.Speaker, m.Speaker.session_id == m.RecordingSession.id).where(
+                m.RecordingSession.status == "analyzed", m.RecordingSession.ai_recording_id.is_not(None),
+                m.RecordingSession.ai_cleanup.is_(None), m.Speaker.user_id.is_not(None),
+                m.Speaker.ai_synced_at.is_(None)).distinct()))
 
     @transactional
     def speakers_synced(self, sid: str) -> bool:

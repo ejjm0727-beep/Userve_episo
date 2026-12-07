@@ -310,6 +310,7 @@ def test_http_flow(monkeypatch):
     st, ai = MockStore(), WebtoonAi()
     runner = make_runner(st, ai)
     runner.submit, runner.submit_speakers, runner.submit_webtoon = runner.run, runner.sync_speakers, runner.run_webtoon
+    runner.submit_sweep = runner.sweep
     c = TestClient(create_app(st, ai=ai, runner=runner))
     tok = c.post("/v1/auth/device", json={"device_id": "ai-webtoon-dev-01"}).json()["access_token"]
     h = {"Authorization": f"Bearer {tok}"}
