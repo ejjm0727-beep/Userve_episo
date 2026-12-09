@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'data.dart';
+import 'data/social_api.dart';
 import 'state.dart';
 import 'theme.dart';
 import 'widgets.dart';
@@ -152,10 +153,9 @@ void showNoNotice(BuildContext anchor) => showBubble(
         ])),
     width: 170);
 
-void showProfileBubble(BuildContext anchor, AppState s, Future<ImageProvider?> Function() pick) => showBubble(anchor, (c) => Column(mainAxisSize: MainAxisSize.min, children: [
+void showProfileBubble(BuildContext anchor, AppState s, Future<void> Function() change) => showBubble(anchor, (c) => Column(mainAxisSize: MainAxisSize.min, children: [
       bubbleItem(c, '프로필 사진 변경', () async {
-        final p = await pick();
-        if (p != null) s.update(() => s.profilePhoto = p);
+        await change();
       }),
       Divider(height: 1, color: const Color(0xFFE9E1F3).withOpacity(0.9), indent: 14, endIndent: 14),
       bubbleItem(c, '설정', () => s.go('settings')),
@@ -164,7 +164,7 @@ void showProfileBubble(BuildContext anchor, AppState s, Future<ImageProvider?> F
 Widget _row(Friend f, String name, Widget trailing) => Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Row(children: [
-        Avatar(name, color: f.color, size: 38),
+        Avatar(name, color: f.color, photoUrl: f.photoUrl, size: 38),
         const SizedBox(width: 10),
         Expanded(child: Text(name, style: noto(13, w: FontWeight.w700))),
         trailing,
@@ -183,7 +183,7 @@ void showMembers(BuildContext c, AppState s, GroupSummary g) {
             Expanded(child: Text('${s.displayName} (나)', style: noto(13, w: FontWeight.w700))),
           ]),
           const SizedBox(height: 8),
-          for (final id in ms) _row(allFriends.firstWhere((x) => x.id == id), s.nick(allFriends.firstWhere((x) => x.id == id)), const SizedBox()),
+          for (final id in ms) _row(s.friendById(id), s.nick(s.friendById(id)), const SizedBox()),
         ]),
       ),
       actions: [dlgBtn(c, '닫기', () => Navigator.pop(c), primary: false)]);
@@ -201,8 +201,12 @@ void showAddMember(BuildContext c, AppState s, GroupSummary g) {
               for (final f in cand)
                 _row(f, s.nick(f), Tap(
                     onTap: () {
-                      s.update(() => s.extraMembers.putIfAbsent(g.id, () => []).add(f.id));
                       Navigator.pop(c);
+                      if (s.online) {
+                        s.serverDo(() => SocialApi.inviteMembers(g.id, [f.id]), ok: '${s.nick(f)}님에게 초대장을 보냈어요');
+                        return;
+                      }
+                      s.update(() => s.extraMembers.putIfAbsent(g.id, () => []).add(f.id));
                       s.showToast('${s.nick(f)}님을 모임에 추가했어요');
                     },
                     child: Container(
@@ -225,6 +229,7 @@ void showFriendMenu(BuildContext c, AppState s, Friend f) {
           decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: C.line))),
           child: Text(t, style: noto(14, w: FontWeight.w700, color: red ? C.red : C.ink))));
   episoDialog(c,
+      tail: false,
       title: s.nick(f),
       content: Column(mainAxisSize: MainAxisSize.min, children: [
         item('프로필 보기', () => _profile(c, s, f)),
@@ -236,9 +241,10 @@ void showFriendMenu(BuildContext c, AppState s, Friend f) {
 }
 
 void _profile(BuildContext c, AppState s, Friend f) => episoDialog(c,
+    tail: false,
     title: '프로필',
     content: Column(mainAxisSize: MainAxisSize.min, children: [
-      Avatar(f.name, color: f.color, size: 72),
+      Avatar(f.name, color: f.color, photoUrl: f.photoUrl, size: 72),
       const SizedBox(height: 12),
       Text(f.name, style: noto(16, w: FontWeight.w700)),
       Text(f.handle, style: noto(12, color: C.muted)),
@@ -249,6 +255,7 @@ void _profile(BuildContext c, AppState s, Friend f) => episoDialog(c,
 void _nick(BuildContext c, AppState s, Friend f) {
   final ctl = TextEditingController(text: s.nicknames[f.id] ?? '');
   episoDialog(c,
+      tail: false,
       title: '별명 수정',
       content: TextField(
           controller: ctl,
@@ -261,10 +268,14 @@ void _nick(BuildContext c, AppState s, Friend f) {
               fillColor: Colors.white,
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: Color(0xFFDED2EE))))),
       actions: [
-        dlgBtn(c, '저장', () {
+        dlgBtn(c, '저장', () async {
           final v = ctl.text.trim();
-          s.update(() => v.isEmpty ? s.nicknames.remove(f.id) : s.nicknames[f.id] = v);
           Navigator.pop(c);
+          if (s.online) {
+            await s.serverDo(() => SocialApi.setNickname(f.id, v), ok: '별명을 저장했어요');
+            return;
+          }
+          s.update(() => v.isEmpty ? s.nicknames.remove(f.id) : s.nicknames[f.id] = v);
           s.showToast('별명을 저장했어요');
         }),
         dlgBtn(c, '취소', () => Navigator.pop(c), primary: false),
@@ -274,6 +285,7 @@ void _nick(BuildContext c, AppState s, Friend f) {
 void _groups(BuildContext c, AppState s, Friend f) {
   final gs = s.homeGroups.where((g) => s.membersOf(g.id).contains(f.id)).toList();
   episoDialog(c,
+      tail: false,
       title: '같이 들어있는 모임',
       body: gs.isEmpty ? '함께하는 모임이 없어요.' : null,
       content: gs.isEmpty
@@ -302,10 +314,16 @@ void _groups(BuildContext c, AppState s, Friend f) {
 }
 
 void _del(BuildContext c, AppState s, Friend f) => episoDialog(c,
+    tail: false,
     title: '친구를 삭제할까요?',
     body: '${s.nick(f)}님이 내 친구 목록에서 사라져요.',
     actions: [
-      dlgBtn(c, '삭제', () {
+      dlgBtn(c, '삭제', () async {
+        if (s.online) {
+          Navigator.pop(c);
+          await s.serverDo(() => SocialApi.removeFriend(f.id), ok: '친구를 삭제했어요');
+          return;
+        }
         s.update(() {
           s.removedFriends.add(f.id);
           if (f.id == 'yuna') s.requestState = 'none';

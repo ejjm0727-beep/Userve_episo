@@ -54,3 +54,6 @@ build/
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+# 앱 서버 주소 설정 (개인 설정, 올리지 않음)
+app/env.json

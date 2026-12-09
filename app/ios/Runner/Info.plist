@@ -16,6 +16,8 @@
 	<string>6.0</string>
 	<key>NSCameraUsageDescription</key>
 	<string>QR 코드로 모임에 참여하기 위해 카메라를 사용합니다.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>대화를 녹음해 웹툰으로 만들기 위해 마이크를 사용합니다.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>프로필 사진을 고르기 위해 사진 보관함을 사용합니다.</string>
 	<key>CFBundleName</key>

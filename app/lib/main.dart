@@ -44,6 +44,7 @@ class Shell extends StatelessWidget {
       case 'home': return const HomeScreen();
       case 'groupList': return const GroupListScreen();
       case 'friends': return const FriendsScreen();
+      case 'recordGroup': return const RecordGroupScreen();
       case 'archive': return const ArchiveScreen();
       case 'createGroup': return const CreateGroupScreen2();
       case 'terms': return const TermsScreen();
@@ -60,6 +61,7 @@ class Shell extends StatelessWidget {
       case 'speakers': return const SpeakersScreen();
       case 'scenes': return const ScenesScreen();
       case 'styles': return const StylesScreen();
+      case 'frame': return const FrameScreen();
       case 'generation': return const LoadingScreen(true);
       case 'result': return const ResultScreen();
       case 'edit': return const EditScreen();
@@ -75,17 +77,23 @@ class Shell extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = AppScope.of(context);
     final sc = s.screen;
-    final withNav = sc == 'home' || sc == 'friends' || sc == 'archive';
+    final withNav = sc == 'home' || sc == 'groupList' || sc == 'archive';
     final secondary = sc != 'home' && sc != 'archive' && sc != 'generation' && sc != 'qrScan';
+    // 밝은 화면들은 오른쪽 위에 노란 빛이 번지는 배경 (Figma)
+    final glowScreen = const {'profile', 'groupList', 'recordGroup', 'friends', 'createGroup', 'participants', 'review', 'speakers', 'scenes', 'styles', 'episodes', 'reader', 'result', 'edit'}.contains(sc);
     String? bg;
     if (sc == 'archive' || sc == 'duration') bg = 'assets/images/episo-archive-background.png';
     if (sc == 'saved') bg = 'assets/images/episo-saved-background.png';
     BoxDecoration deco;
     if (bg != null) {
       deco = BoxDecoration(color: C.background, image: DecorationImage(image: AssetImage(bg), fit: BoxFit.cover));
-    } else if (secondary && sc != 'splash' && sc != 'profile') {
-      deco = const BoxDecoration(
-          gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0xFFF4EFFF), Color(0xFFEEF5FF), Color(0xFFFFF8E8)], stops: [0, 0.48, 1]));
+    } else if (secondary && sc != 'splash') {
+      deco = BoxDecoration(
+          gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: glowScreen ? const [Color(0xFFF2EDFF), Color(0xFFE9F0FF), Color(0xFFFFF4DE)] : const [Color(0xFFF4EFFF), Color(0xFFEEF5FF), Color(0xFFFFF8E8)],
+              stops: glowScreen ? const [0, 0.4, 1] : const [0, 0.48, 1]));
     } else {
       deco = const BoxDecoration(color: C.background);
     }
@@ -101,6 +109,17 @@ class Shell extends StatelessWidget {
             child: Container(
               decoration: deco,
               child: Stack(children: [
+                if (glowScreen)
+                  Positioned(
+                      right: -70,
+                      top: 10,
+                      child: IgnorePointer(
+                          child: Container(
+                              width: 300,
+                              height: 300,
+                              decoration: const BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  gradient: RadialGradient(colors: [Color(0xA6FFEFA8), Color(0x00FFEFA8)]))))),
                 Positioned.fill(
                     child: AnimatedSwitcher(
                         duration: const Duration(milliseconds: 320),

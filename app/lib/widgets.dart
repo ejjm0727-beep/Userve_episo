@@ -1,6 +1,7 @@
 
 import 'dart:ui';
 import 'package:flutter/material.dart';
+import 'data/api_client.dart';
 import 'icons.dart';
 import 'state.dart';
 import 'theme.dart';
@@ -152,12 +153,20 @@ class Avatar extends StatelessWidget {
   final ImageProvider? image;
   final double size;
   final bool border;
+  final String? photoUrl; // 서버 사진 경로 (있으면 토큰 헤더와 함께 받아 보여 준다)
   const Avatar(this.name,
       {super.key,
       this.color = const Color(0xFFDDCCFA),
       this.image,
+      this.photoUrl,
       this.size = 44,
       this.border = true});
+  ImageProvider? _remote() {
+    final u = photoUrl;
+    if (u == null || !ApiClient.instance.enabled) return null;
+    return NetworkImage(ApiClient.instance.url(u), headers: ApiClient.instance.authHeaders);
+  }
+
   @override
   Widget build(BuildContext context) {
     return Container(
@@ -169,8 +178,8 @@ class Avatar extends StatelessWidget {
           border: border
               ? Border.all(color: Colors.white.withOpacity(0.8), width: 2)
               : null,
-          image: image != null
-              ? DecorationImage(image: image!, fit: BoxFit.cover)
+          image: (image ?? _remote()) != null
+              ? DecorationImage(image: (image ?? _remote())!, fit: BoxFit.cover)
               : null),
       alignment: Alignment.center,
       child: image != null
@@ -209,7 +218,7 @@ class Header extends StatelessWidget {
       this.onBack,
       this.right,
       this.tall = true,
-      this.transparent = false,
+      this.transparent = true,
       this.titleColor = const Color(0xFF443457),
       this.iconColor = const Color(0xFF654991)});
   @override
@@ -410,7 +419,7 @@ class BottomNav extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     const items = [
-      ['friends', '친구', 'users'],
+      ['groupList', '모임창', 'users'],
       ['home', '홈', 'home'],
       ['archive', '보관함', 'book'],
     ];

@@ -32,6 +32,11 @@ const Map<String, String> _paths = {
   'clock': '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>',
   'qr': '<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><path d="M14 14h3v3M20 14v1M14 20h3M20 18v3"/>',
   'send': '<path d="m3 4 18 8-18 8 3-8zM6 12h15"/>',
+  'userPlus':
+      '<circle cx="10" cy="8" r="3.5"/><path d="M3.5 20c.3-4.2 2.6-6.5 6.5-6.5 1.7 0 3.1.4 4.2 1.3M18 13v7M14.5 16.5h7"/>',
+  'pin': '<path d="m14.5 3.5 6 6-3.5 1-3 3-.5 4.5-8-8 4.5-.5 3-3zM9.5 14.5 4 20"/>',
+  'scan':
+      '<path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M4 12h16"/>',
   'volume': '<path d="M5 10v4h4l5 4V6l-5 4z"/><path d="M17 9a4 4 0 0 1 0 6"/>',
 };
 
