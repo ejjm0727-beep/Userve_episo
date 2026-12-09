@@ -2,6 +2,9 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../data.dart';
+import '../data/account_api.dart';
+import '../data/api_client.dart';
+import '../data/social_api.dart';
 import '../icons.dart';
 import '../state.dart';
 import '../theme.dart';
@@ -24,10 +27,34 @@ class Scroll extends StatelessWidget {
       );
 }
 
+/// 갤러리에서 사진 한 장. 서버 업로드(JPG·PNG·WEBP, 10MB 이하)를 위해 JPEG 로 줄여서 받는다(아이폰 HEIC 방지).
+Future<XFile?> pickImageFile() =>
+    ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 85, maxWidth: 1280, maxHeight: 1280);
+
 Future<ImageProvider?> pickImage() async {
-  final x = await ImagePicker().pickImage(source: ImageSource.gallery);
+  final x = await pickImageFile();
   if (x == null) return null;
   return FileImage(File(x.path));
+}
+
+/// 내 프로필 사진 바꾸기: 동의 확인 → 고르기 → (서버가 있으면) 업로드 → 화면에 반영.
+/// 업로드에 실패하면 서버가 준 문구를 알림으로 띄우고 사진은 바꾸지 않는다.
+Future<void> changeProfilePhoto(BuildContext context, AppState s) async {
+  if (!await ensureConsent(context, s, 'photo')) return;
+  final x = await pickImageFile();
+  if (x == null) return;
+  if (ApiClient.instance.enabled) {
+    try {
+      await AccountApi.uploadPhoto(x.path);
+    } on ApiException catch (e) {
+      s.showToast(e.message);
+      return;
+    }
+  }
+  s.update(() {
+    s.profilePhoto = FileImage(File(x.path));
+    s.profilePhotoPath = x.path;
+  });
 }
 
 // ───────────────── splash
@@ -124,6 +151,7 @@ class ProfileScreen extends StatefulWidget {
 
 class _ProfileState extends State<ProfileScreen> {
   late final TextEditingController ctrl;
+  bool busy = false;
   @override
   void initState() {
     super.initState();
@@ -134,12 +162,13 @@ class _ProfileState extends State<ProfileScreen> {
   Widget build(BuildContext context) {
     final s = AppScope.of(context);
     if (ctrl.text != s.name) ctrl.text = s.name;
-    final ok = s.profilePhoto != null && s.name.trim().isNotEmpty && s.agreed;
+    // 사진 AI 참고 동의는 약관 화면에서 이미 받았다 (photo_ai, 필수)
+    final ok = s.profilePhoto != null && s.name.trim().isNotEmpty && !busy;
     return Column(children: [
-      const Header('프로필 만들기'),
+      const Header('프로필 만들기', transparent: true),
       Expanded(
-        child: Scroll(top: 20, [
-          const StepBar(1, 1),
+        child: Scroll(top: 12, [
+          const StepBar(1, 1, pill: false),
           Padding(
             padding: const EdgeInsets.only(top: 28, bottom: 25),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -153,10 +182,7 @@ class _ProfileState extends State<ProfileScreen> {
           ),
           Center(
             child: Tap(
-              onTap: () async {
-                final p = await pickImageWithConsent(context, s);
-                if (p != null) s.update(() => s.profilePhoto = p);
-              },
+              onTap: () => changeProfilePhoto(context, s),
               child: SizedBox(
                 width: 108,
                 height: 108,
@@ -165,7 +191,7 @@ class _ProfileState extends State<ProfileScreen> {
                     decoration: BoxDecoration(
                         color: C.lavender,
                         borderRadius: BorderRadius.circular(43),
-                        border: Border.all(color: const Color(0xFFBCA9D9)),
+                        boxShadow: [BoxShadow(color: const Color(0xFF674C9E).withOpacity(0.12), blurRadius: 18, offset: const Offset(0, 9))],
                         image: s.profilePhoto != null
                             ? DecorationImage(image: s.profilePhoto!, fit: BoxFit.cover)
                             : null),
@@ -177,6 +203,8 @@ class _ProfileState extends State<ProfileScreen> {
                             Text('사진 선택', style: noto(12, w: FontWeight.w700, color: C.purpleDark)),
                           ]),
                   )),
+                  if (s.profilePhoto == null)
+                    const Positioned.fill(child: IgnorePointer(child: CustomPaint(painter: _DashedBox()))),
                   Positioned(
                     right: -2,
                     bottom: 3,
@@ -212,27 +240,48 @@ class _ProfileState extends State<ProfileScreen> {
                       style: noto(11, color: const Color(0xFF7253A6), height: 1.6)),
                 ]),
               ),
-              const SizedBox(width: 12),
-              CheckControl(s.agreed,
-                  size: 25,
-                  radius: 9,
-                  activeColor: const Color(0xFFA78AD1),
-                  borderColor: const Color(0xFFD7C3EE),
-                  onTap: () => s.update(() => s.agreed = !s.agreed)),
             ]),
           ),
           const SizedBox(height: 24),
           Btn('EPISO 시작하기',
               onTap: ok
                   ? () async {
-                      await s.saveProfile();
-                      s.go('home');
+                      setState(() => busy = true);
+                      try {
+                        if (ApiClient.instance.enabled) await AccountApi.saveName(s.name.trim());
+                        await s.saveProfile();
+                        s.go('home');
+                      } on ApiException catch (e) {
+                        s.showToast(e.message);
+                      } finally {
+                        if (mounted) setState(() => busy = false);
+                      }
                     }
                   : null),
         ]),
       ),
     ]);
   }
+}
+
+class _DashedBox extends CustomPainter {
+  const _DashedBox();
+  @override
+  void paint(Canvas c, Size s) {
+    final p = Paint()
+      ..color = const Color(0xFFA98FD3)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5;
+    final path = Path()..addRRect(RRect.fromRectAndRadius(Offset.zero & s, const Radius.circular(43)));
+    for (final m in path.computeMetrics()) {
+      for (var d = 0.0; d < m.length; d += 9) {
+        c.drawPath(m.extractPath(d, d + 5), p);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_) => false;
 }
 
 /// .field-label + input
@@ -283,21 +332,12 @@ class FieldLabel extends StatelessWidget {
 }
 
 // ───────────────── home
-Widget groupCard(BuildContext context, GroupSummary g) {
+Widget groupCard(BuildContext context, GroupSummary g, {bool pinned = false}) {
   final s = AppScope.of(context);
   return Container(
     constraints: const BoxConstraints(minHeight: 78),
     padding: const EdgeInsets.fromLTRB(13, 12, 13, 12),
-    decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.94),
-        borderRadius: BorderRadius.circular(21),
-        border: Border.all(color: const Color(0xFFE5DAF7)),
-        boxShadow: [
-          BoxShadow(
-              color: const Color(0xFF674C9E).withOpacity(0.09),
-              blurRadius: 22,
-              offset: const Offset(0, 9))
-        ]),
+    decoration: _listCard(pinned ? const Color(0xFFFFF7C9) : Colors.white.withOpacity(0.94)),
     child: Row(children: [
       Tap(
         onTap: () async {
@@ -342,41 +382,30 @@ Widget groupCard(BuildContext context, GroupSummary g) {
           ]),
         ),
       ),
-      const SizedBox(width: 12),
+      const SizedBox(width: 14),
       Expanded(
         child: Tap(
           onTap: () => s.openGroup(g.id),
           child: SizedBox(
+            width: double.infinity,
             height: 52,
-            child: Row(children: [
-              Expanded(
-                child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(g.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: noto(14, w: FontWeight.w800, color: const Color(0xFF443457), height: 1.4)),
-                  const SizedBox(height: 5),
-                  Text('멤버 ${g.members}명', style: noto(10, color: const Color(0xFF81788C))),
-                ]),
-              ),
-              const SizedBox(width: 12),
-              Container(
-                  width: 32,
-                  height: 32,
-                  decoration: const BoxDecoration(color: Color(0xFFF1EAFF), shape: BoxShape.circle),
-                  child: const Center(child: Ico('chevron', size: 19, color: Color(0xFF7253A6)))),
-              const SizedBox(width: 2),
+            child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [
+                Flexible(
+                    child: Text(g.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: noto(14, w: FontWeight.w800, color: const Color(0xFF443457), height: 1.4))),
+                if (pinned) ...[const SizedBox(width: 5), const Ico('pin', size: 15, color: Color(0xFF6F6580))],
+              ]),
+              const SizedBox(height: 5),
+              Text('멤버 ${g.members + (s.extraMembers[g.id]?.length ?? 0)}명', style: noto(10, color: const Color(0xFF81788C))),
             ]),
           ),
         ),
       ),
     ]),
   );
-}
-
-Widget groupList(BuildContext context) {
-  final s = AppScope.of(context);
-  return Column(children: [for (final g in s.homeGroups) Padding(padding: const EdgeInsets.only(bottom: 11), child: groupCard(context, g))]);
 }
 
 Widget sectionTitle(String t, {String? count, Widget? leading, Widget? trailing, double top = 27}) =>
@@ -405,186 +434,136 @@ class HomeScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = AppScope.of(context);
     final top = topInset(context);
-    return SingleChildScrollView(
-      padding: const EdgeInsets.only(bottom: 114),
-      child: Column(children: [
-        Container(
-          height: 360,
-          width: double.infinity,
-          padding: EdgeInsets.fromLTRB(22, 28 + (top - 44), 22, 42),
-          decoration: const BoxDecoration(
-            color: Color(0xFFDCE8FF),
-            borderRadius: BorderRadius.vertical(bottom: Radius.circular(34)),
-            image: DecorationImage(
-                image: AssetImage('assets/images/episo-home-hero-clean.png'),
-                fit: BoxFit.cover,
-                alignment: Alignment(0, 0.16)),
-          ),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-              ColorFiltered(
-                colorFilter: const ColorFilter.mode(Colors.white, BlendMode.srcIn),
-                child: brandLogo(width: 102),
-              ),
-              Row(children: [
-                Builder(builder: (bc) => _homeTool(
-                    onTap: () => showNoNotice(bc),
-                    child: const Ico('bell', color: C.purpleDark))),
-                const SizedBox(width: 9),
-                Builder(builder: (bc) => _homeTool(
-                    onTap: () => showProfileBubble(bc, s, () => pickImageWithConsent(bc, s)),
-                    child: Avatar(s.displayName, image: s.profilePhoto, size: 38, border: false))),
+    return LayoutBuilder(builder: (context, box) {
+      // 아래 카드 2장 + 탭바 자리를 남기고 하늘 배경이 화면을 채운다.
+      final hero = (box.maxHeight - 294).clamp(360.0, 640.0);
+      return SingleChildScrollView(
+        padding: const EdgeInsets.only(bottom: 114),
+        child: Column(children: [
+          Container(
+            height: hero,
+            width: double.infinity,
+            padding: EdgeInsets.fromLTRB(22, 28 + (top - 44), 22, 42),
+            decoration: const BoxDecoration(
+              color: Color(0xFFDCE8FF),
+              borderRadius: BorderRadius.vertical(bottom: Radius.circular(34)),
+              image: DecorationImage(
+                  image: AssetImage('assets/images/episo-home-hero-clean.png'),
+                  fit: BoxFit.cover,
+                  alignment: Alignment(0, 0.16)),
+            ),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                ColorFiltered(
+                  colorFilter: const ColorFilter.mode(Colors.white, BlendMode.srcIn),
+                  child: brandLogo(width: 102),
+                ),
+                Row(children: [
+                  Builder(builder: (bc) => _homeTool(
+                      onTap: () => showNoNotice(bc),
+                      child: const Ico('bell', color: C.purpleDark))),
+                  const SizedBox(width: 9),
+                  Builder(builder: (bc) => _homeTool(
+                      onTap: () => showProfileBubble(bc, s, () => changeProfilePhoto(bc, s)),
+                      child: Avatar(s.displayName, image: s.profilePhoto, size: 38, border: false))),
+                ]),
               ]),
+              const SizedBox(height: 86),
+              Text('${s.displayName}님, 오늘도', style: jalnan(13, color: const Color(0xFF5E4790))),
+              const SizedBox(height: 7),
+              Text('우리의 이야기를\n웹툰으로 담아볼까요?',
+                  style: jalnan(26,
+                      color: const Color(0xFF543D87),
+                      height: 1.42,
+                      ls: -1.17,
+                      shadows: const [Shadow(color: Color(0xBFFFFFFF), offset: Offset(0, 1))])),
             ]),
-            const SizedBox(height: 76),
-            Text('${s.displayName}님, 오늘도',
-                style: jalnan(13, color: const Color(0xFF5E4790))),
-            const SizedBox(height: 7),
-            Text('우리의 이야기를\n웹툰으로 담아볼까요?',
-                style: jalnan(26,
-                    color: const Color(0xFF543D87),
-                    height: 1.42,
-                    ls: -1.17,
-                    shadows: const [Shadow(color: Color(0xBFFFFFFF), offset: Offset(0, 1))])),
+          ),
+          Transform.translate(
+            offset: const Offset(0, -64),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 22),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                _homeCard(
+                    onTap: () => s.go('recordGroup'),
+                    height: 116,
+                    colors: const [Color(0xFFCBB6F6), Color(0xFF9C7DDD)],
+                    tile: Colors.white.withOpacity(0.22),
+                    icon: 'mic',
+                    title: '대화 녹음하기',
+                    sub: '함께한 순간을 기록해요',
+                    titleColor: Colors.white,
+                    subColor: Colors.white.withOpacity(0.78),
+                    arrowBg: const Color(0xFFFFF2A8),
+                    arrow: const Color(0xFF5D477D)),
+                const SizedBox(height: 14),
+                _homeCard(
+                    onTap: () async {
+                      if (await ensureConsent(context, s, 'camera')) s.go('qrScan');
+                    },
+                    height: 112,
+                    colors: const [Color(0xFFFFF9CC), Color(0xFFFFF7C2)],
+                    tile: const Color(0xFFA88ADB),
+                    icon: 'scan',
+                    title: 'QR로 모임 참여',
+                    sub: '친구의 QR 코드를 스캔해 참여해요',
+                    titleColor: const Color(0xFF2D2640),
+                    subColor: C.muted,
+                    arrowBg: const Color(0xFFA88ADB),
+                    arrow: Colors.white),
+              ]),
+            ),
+          ),
+        ]),
+      );
+    });
+  }
+
+  Widget _homeCard(
+          {required VoidCallback onTap,
+          required double height,
+          required List<Color> colors,
+          required Color tile,
+          required String icon,
+          required String title,
+          required String sub,
+          required Color titleColor,
+          required Color subColor,
+          required Color arrowBg,
+          required Color arrow}) =>
+      Tap(
+        onTap: onTap,
+        child: Container(
+          height: height,
+          padding: const EdgeInsets.symmetric(horizontal: 18),
+          decoration: BoxDecoration(
+              gradient: LinearGradient(begin: const Alignment(-0.8, -1), end: const Alignment(0.8, 1), colors: colors),
+              borderRadius: BorderRadius.circular(26),
+              border: Border.all(color: Colors.white.withOpacity(0.86)),
+              boxShadow: [BoxShadow(color: const Color(0xFF674C9E).withOpacity(0.18), blurRadius: 30, offset: const Offset(0, 15))]),
+          child: Row(children: [
+            Container(
+              width: 60,
+              height: 60,
+              decoration: BoxDecoration(
+                  color: tile, borderRadius: BorderRadius.circular(20), border: Border.all(color: Colors.white.withOpacity(0.55))),
+              child: Center(child: Ico(icon, size: 36, color: Colors.white)),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+                child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(title, style: jalnan(19, color: titleColor, ls: -0.66)),
+              const SizedBox(height: 6),
+              Text(sub, style: noto(11, color: subColor)),
+            ])),
+            Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(color: arrowBg, shape: BoxShape.circle),
+                child: Center(child: Ico('chevron', color: arrow))),
           ]),
         ),
-        Transform.translate(
-          offset: const Offset(0, -28),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 22),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              Tap(
-                onTap: () => s.go('groupList'),
-                child: Container(
-                  height: 116,
-                  padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
-                  decoration: BoxDecoration(
-                      gradient: const LinearGradient(
-                          begin: Alignment(-0.8, -1),
-                          end: Alignment(0.8, 1),
-                          colors: [Color(0xFFCBB6F6), Color(0xFF9C7DDD)]),
-                      borderRadius: BorderRadius.circular(26),
-                      border: Border.all(color: Colors.white.withOpacity(0.86)),
-                      boxShadow: [
-                        BoxShadow(
-                            color: const Color(0xFF674C9E).withOpacity(0.22),
-                            blurRadius: 30,
-                            offset: const Offset(0, 15))
-                      ]),
-                  child: Row(children: [
-                    Container(
-                      width: 60,
-                      height: 60,
-                      decoration: BoxDecoration(
-                          color: Colors.white.withOpacity(0.22),
-                          borderRadius: BorderRadius.circular(22),
-                          border: Border.all(color: Colors.white.withOpacity(0.55))),
-                      child: const Center(child: Ico('mic', size: 35, color: Colors.white)),
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                        child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          Text('대화 녹음하기', style: jalnan(19, color: Colors.white, ls: -0.66)),
-                      const SizedBox(height: 5),
-                      Text('함께한 순간을 기록해요', style: noto(11, color: Colors.white.withOpacity(0.78))),
-                    ])),
-                    Container(
-                        width: 38,
-                        height: 38,
-                        decoration: const BoxDecoration(color: Color(0xFFFFF2A8), shape: BoxShape.circle),
-                        child: const Center(child: Ico('chevron', color: Color(0xFF5D477D)))),
-                  ]),
-                ),
-              ),
-              const SizedBox(height: 13),
-              Tap(
-                onTap: () {
-                  s.update(() {
-                    s.selectedArchiveBookId = 'mangwon';
-                    s.selectedEpisodeNo = s.savedNew ? 4 : 3;
-                    s.readerBack = 'home';
-                  });
-                  s.go('reader');
-                },
-                child: Container(
-                  height: 112,
-                  padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
-                  decoration: BoxDecoration(
-                      color: const Color(0xFFFFF8D6),
-                      borderRadius: BorderRadius.circular(27),
-                      border: Border.all(color: Colors.white.withOpacity(0.86)),
-                      boxShadow: [
-                        BoxShadow(
-                            color: const Color(0xFF674C9E).withOpacity(0.1),
-                            blurRadius: 24,
-                            offset: const Offset(0, 10))
-                      ]),
-                  child: Row(children: [
-                    Transform.rotate(
-                      angle: -0.0698,
-                      child: Container(
-                        width: 74,
-                        height: 64,
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                            color: const Color(0xFFF5F0FF),
-                            borderRadius: BorderRadius.circular(15),
-                            border: Border.all(color: const Color(0xFFB99EE8), width: 2),
-                            boxShadow: const [BoxShadow(color: Color(0xFFE6DDF7), offset: Offset(4, 5))]),
-                        child: GridView.count(
-                          physics: const NeverScrollableScrollPhysics(),
-                          crossAxisCount: 2,
-                          mainAxisSpacing: 4,
-                          crossAxisSpacing: 4,
-                          padding: EdgeInsets.zero,
-                          children: List.generate(
-                              4,
-                              (_) => Container(
-                                  decoration: BoxDecoration(
-                                      gradient: const LinearGradient(
-                                          begin: Alignment(-0.7, -1),
-                                          end: Alignment(0.7, 1),
-                                          colors: [Color(0xFFDFE9FF), Color(0xFFFFFBD7)]),
-                                      borderRadius: BorderRadius.circular(4),
-                                      border: Border.all(color: const Color(0xFFC9B5ED))))),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 16),
-                    Expanded(
-                        child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          Text('최근 웹툰 보기', style: jalnan(19, color: C.purpleDeep, ls: -0.66)),
-                      const SizedBox(height: 5),
-                      Text('완성된 이야기를 다시 펼쳐봐요', style: noto(11, color: C.muted)),
-                    ])),
-                    Container(
-                        width: 38,
-                        height: 38,
-                        decoration: const BoxDecoration(color: Color(0xFFA88ADB), shape: BoxShape.circle),
-                        child: const Center(child: Ico('chevron', color: Colors.white))),
-                  ]),
-                ),
-              ),
-              sectionTitle('모임창',
-                  top: 28,
-                  count: s.groupMade ? '4' : '3',
-                  leading: const Ico('book', size: 20, color: C.purpleDark),
-                  trailing: Tap(
-                    onTap: () => s.openCreateGroup('home'),
-                    child: Row(children: [
-                      const Ico('plus', size: 18, color: C.purpleDark),
-                      const SizedBox(width: 3),
-                      Text('새 모임', style: noto(12, w: FontWeight.w700, color: C.purpleDark)),
-                    ]),
-                  )),
-              groupList(context),
-              const SizedBox(height: 2),
-            ]),
-          ),
-        ),
-      ]),
-    );
-  }
+      );
 
   Widget _homeTool({required Widget child, VoidCallback? onTap}) => Tap(
         onTap: onTap,
@@ -606,125 +585,212 @@ class HomeScreen extends StatelessWidget {
       );
 }
 
-// ───────────────── groupList
-class GroupListScreen extends StatelessWidget {
+// ───────────────── 모임 (하단 탭 '모임창')
+class GroupListScreen extends StatefulWidget {
   const GroupListScreen({super.key});
+  @override
+  State<GroupListScreen> createState() => _GroupListState();
+}
+
+class _GroupListState extends State<GroupListScreen> {
+  String q = '';
+
   @override
   Widget build(BuildContext context) {
     final s = AppScope.of(context);
+    final k = q.trim().toLowerCase();
+    final list = s.homeGroups.where((g) => k.isEmpty || g.name.toLowerCase().contains(k)).toList();
+    final pinned = list.where((g) => g.id == 'mangwon').toList();
+    final others = list.where((g) => g.id != 'mangwon').toList();
     return Column(children: [
-      Header('모임방', onBack: () => s.go('home')),
+      Header('모임',
+          transparent: true,
+          right: Builder(builder: (bc) => IconBtn('bell', color: const Color(0xFF654991), onTap: () => showNoNotice(bc)))),
       Expanded(
-        child: Container(
-          decoration: const BoxDecoration(
-              gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [Color(0xFFF4EFFF), Color(0xFFEEF5FF), Color(0xFFFFF9EA)],
-                  stops: [0, 0.62, 1])),
-          child: Scroll(top: 24, bottom: 40, [
-            Padding(
-              padding: const EdgeInsets.only(bottom: 23),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text('대화 기록 시작하기',
-                    style: noto(10, w: FontWeight.w800, color: const Color(0xFF7253A6), ls: 0.8)),
-                const SizedBox(height: 9),
-                Text('어느 모임의 이야기를\n기록할까요?',
-                    style: noto(27, w: FontWeight.w700, color: const Color(0xFF3E3152), height: 1.35, ls: -1.08)),
-                const SizedBox(height: 10),
-                Text('모임을 선택하면 활동 기록을 확인하고 새로운 녹음을 시작할 수 있어요.',
-                    style: noto(11, color: const Color(0xFF7D7486), height: 1.65)),
-              ]),
-            ),
-            Tap(
-              onTap: () => s.openCreateGroup('groupList'),
-              child: Container(
-                constraints: const BoxConstraints(minHeight: 76),
-                padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-                decoration: BoxDecoration(
-                    color: const Color(0xFFEEE5FF),
-                    borderRadius: BorderRadius.circular(21),
-                    border: Border.all(color: const Color(0xFFBCA3E2))),
-                child: Row(children: [
-                  Container(
-                    width: 46,
-                    height: 46,
-                    decoration: BoxDecoration(
-                        color: const Color(0xFFA88ADB),
-                        borderRadius: BorderRadius.circular(17),
-                        boxShadow: [
-                          BoxShadow(
-                              color: const Color(0xFF684B96).withOpacity(0.17),
-                              blurRadius: 15,
-                              offset: const Offset(0, 7))
-                        ]),
-                    child: const Center(child: Ico('plus', size: 21, color: Colors.white)),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text('새 모임 추가', style: noto(13, w: FontWeight.w700, color: const Color(0xFF60438F))),
-                    const SizedBox(height: 4),
-                    Text('친구들과 새로운 이야기방을 만들어요',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: noto(9, color: const Color(0xFF766986))),
-                  ])),
-                  const SizedBox(width: 12),
-                  const Ico('chevron', size: 18, color: Color(0xFF60438F)),
-                ]),
-              ),
-            ),
-            const SizedBox(height: 14),
-            Tap(
-              onTap: () async {
-                if (await ensureConsent(context, s, 'camera')) s.go('qrScan');
-              },
-              child: Container(
-                constraints: const BoxConstraints(minHeight: 76),
-                padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-                decoration: BoxDecoration(
-                    color: const Color(0xFFFFF6C6),
-                    borderRadius: BorderRadius.circular(21),
-                    border: Border.all(color: const Color(0xFFD9C6F0))),
-                child: Row(children: [
-                  Container(
-                    width: 46,
-                    height: 46,
-                    decoration: BoxDecoration(color: const Color(0xFFA88ADB), borderRadius: BorderRadius.circular(17)),
-                    child: const Center(child: Ico('qr', size: 24, color: Colors.white)),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text('QR로 모임 참여', style: noto(13, w: FontWeight.w700, color: const Color(0xFF60438F))),
-                    const SizedBox(height: 4),
-                    Text('친구의 QR 코드를 스캔해 참여해요', style: noto(9, color: const Color(0xFF766986))),
-                  ])),
-                  const Ico('chevron', size: 18, color: Color(0xFF60438F)),
-                ]),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(2, 28, 2, 12),
+        child: Scroll(top: 4, nav: true, bottom: 25, [
+          SearchField(hint: '모임 이름 검색', onChanged: (v) => setState(() => q = v)),
+          const SizedBox(height: 14),
+          Tap(
+            onTap: () => s.go('friends'),
+            child: Container(
+              height: 72,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              decoration: _listCard(Colors.white.withOpacity(0.92)),
               child: Row(children: [
-                Text('내 모임', style: noto(14, w: FontWeight.w700, color: const Color(0xFF443457))),
-                const SizedBox(width: 7),
                 Container(
-                  constraints: const BoxConstraints(minWidth: 21),
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  decoration: BoxDecoration(color: const Color(0xFFEEE5FF), borderRadius: BorderRadius.circular(999)),
-                  child: Text('${s.homeGroups.length}',
-                      textAlign: TextAlign.center, style: dm(10, color: const Color(0xFF7253A6))),
-                ),
+                    width: 46,
+                    height: 46,
+                    decoration: BoxDecoration(color: const Color(0xFFF1EAFF), borderRadius: BorderRadius.circular(14)),
+                    child: const Center(child: Ico('userPlus', size: 25, color: Color(0xFF7253A6)))),
+                const SizedBox(width: 16),
+                Expanded(
+                    child: Text.rich(TextSpan(children: [
+                  TextSpan(text: '내 친구  ', style: noto(16, w: FontWeight.w800)),
+                  TextSpan(text: '${s.visibleFriends.length}명', style: noto(16, w: FontWeight.w800, color: const Color(0xFF7253A6))),
+                ]))),
+                Container(
+                    width: 36,
+                    height: 36,
+                    decoration: const BoxDecoration(color: Color(0xFFF1EAFF), shape: BoxShape.circle),
+                    child: const Center(child: Ico('chevron', size: 18, color: Color(0xFF7253A6)))),
               ]),
             ),
-            groupList(context),
-          ]),
-        ),
+          ),
+          sectionTitle('즐겨찾기',
+              top: 28,
+              trailing: Tap(
+                onTap: () => s.openCreateGroup('groupList'),
+                child: Row(children: [
+                  const Ico('plus', size: 18, color: C.purpleDark),
+                  const SizedBox(width: 3),
+                  Text('새 모임', style: noto(12, w: FontWeight.w700, color: C.purpleDark)),
+                ]),
+              )),
+          for (final g in pinned) groupCard(context, g, pinned: true),
+          if (pinned.isNotEmpty) const SizedBox(height: 20),
+          for (final g in others) Padding(padding: const EdgeInsets.only(bottom: 12), child: groupCard(context, g)),
+          if (list.isEmpty)
+            Padding(
+                padding: const EdgeInsets.symmetric(vertical: 50),
+                child: Center(child: Text('검색 결과가 없어요', style: noto(14, w: FontWeight.w700, color: C.muted)))),
+        ]),
       ),
     ]);
   }
+}
+
+// ───────────────── 대화 녹음하기 → 모임 선택
+class RecordGroupScreen extends StatefulWidget {
+  const RecordGroupScreen({super.key});
+  @override
+  State<RecordGroupScreen> createState() => _RecordGroupState();
+}
+
+class _RecordGroupState extends State<RecordGroupScreen> {
+  String q = '';
+
+  Widget _pick(AppState s, GroupSummary g, {bool pinned = false}) => Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: Tap(
+          onTap: () {
+            s.selectedGroupId = g.id;
+            s.groupReturnScreen = 'home';
+            s.go('participants');
+          },
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 78),
+            padding: const EdgeInsets.fromLTRB(13, 12, 14, 12),
+            decoration: _listCard(pinned ? const Color(0xFFFFF7C9) : Colors.white.withOpacity(0.94)),
+            child: Row(children: [
+              Container(
+                width: 52,
+                height: 52,
+                clipBehavior: Clip.antiAlias,
+                decoration: BoxDecoration(color: g.accent, borderRadius: BorderRadius.circular(18)),
+                child: s.groupImages[g.id] != null
+                    ? Image(image: s.groupImages[g.id]!, fit: BoxFit.cover)
+                    : Center(child: Ico(g.icon, size: 22, color: const Color(0xFF7253A6))),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Row(children: [
+                    Flexible(
+                        child: Text(g.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: noto(14, w: FontWeight.w800, color: const Color(0xFF443457), height: 1.4))),
+                    if (pinned) ...[const SizedBox(width: 5), const Ico('pin', size: 15, color: Color(0xFF6F6580))],
+                  ]),
+                  const SizedBox(height: 5),
+                  Text('멤버 ${g.members + (s.extraMembers[g.id]?.length ?? 0)}명', style: noto(10, color: const Color(0xFF81788C))),
+                ]),
+              ),
+              Container(
+                  width: 36,
+                  height: 36,
+                  decoration: const BoxDecoration(color: Color(0xFFF1EAFF), shape: BoxShape.circle),
+                  child: const Center(child: Ico('chevron', size: 18, color: Color(0xFF7253A6)))),
+            ]),
+          ),
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppScope.of(context);
+    final k = q.trim().toLowerCase();
+    final list = s.homeGroups.where((g) => k.isEmpty || g.name.toLowerCase().contains(k)).toList();
+    final pinned = list.where((g) => g.id == 'mangwon').toList();
+    final others = list.where((g) => g.id != 'mangwon').toList();
+    return Column(children: [
+      Header('모임 선택', transparent: true, onBack: () => s.go('home')),
+      Expanded(
+        child: Scroll(top: 4, bottom: 30, [
+          introCopy('대화 녹음하기', '어느 모임의\n대화인가요?', '녹음을 시작할 모임을 선택해 주세요.', compact: true),
+          SearchField(hint: '모임 이름 검색', onChanged: (v) => setState(() => q = v)),
+          sectionTitle('내 모임',
+              top: 24,
+              trailing: Tap(
+                onTap: () => s.openCreateGroup('recordGroup'),
+                child: Row(children: [
+                  const Ico('plus', size: 18, color: C.purpleDark),
+                  const SizedBox(width: 3),
+                  Text('새 모임', style: noto(12, w: FontWeight.w700, color: C.purpleDark)),
+                ]),
+              )),
+          for (final g in pinned) _pick(s, g, pinned: true),
+          for (final g in others) _pick(s, g),
+          if (list.isEmpty)
+            Padding(
+                padding: const EdgeInsets.symmetric(vertical: 50),
+                child: Center(child: Text('검색 결과가 없어요', style: noto(14, w: FontWeight.w700, color: C.muted)))),
+        ]),
+      ),
+    ]);
+  }
+}
+
+BoxDecoration _listCard(Color bg) => BoxDecoration(
+    color: bg,
+    borderRadius: BorderRadius.circular(22),
+    border: Border.all(color: const Color(0xFFE5DAF7)),
+    boxShadow: [BoxShadow(color: const Color(0xFF674C9E).withOpacity(0.09), blurRadius: 22, offset: const Offset(0, 9))]);
+
+/// 둥근 검색창 (모임·친구·보관함 공용)
+class SearchField extends StatelessWidget {
+  final String hint;
+  final TextEditingController? controller;
+  final ValueChanged<String> onChanged;
+  final VoidCallback? onClear;
+  final bool autofocus;
+  const SearchField({super.key, required this.hint, required this.onChanged, this.controller, this.onClear, this.autofocus = false});
+  @override
+  Widget build(BuildContext context) => Container(
+        height: 54,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        decoration: BoxDecoration(
+            color: Colors.white.withOpacity(0.82),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: const Color(0xFFDED2EE)),
+            boxShadow: [BoxShadow(color: const Color(0xFF543E74).withOpacity(0.06), blurRadius: 18, offset: const Offset(0, 8))]),
+        child: Row(children: [
+          const Ico('search', size: 20, color: Color(0xFF948E99)),
+          const SizedBox(width: 10),
+          Expanded(
+            child: TextField(
+              controller: controller,
+              autofocus: autofocus,
+              onChanged: onChanged,
+              style: noto(13),
+              decoration: InputDecoration(
+                  border: InputBorder.none, isDense: true, hintText: hint, hintStyle: noto(13, color: const Color(0xFFB4AEBA))),
+            ),
+          ),
+          if (onClear != null)
+            Tap(onTap: onClear, child: const Padding(padding: EdgeInsets.all(3), child: Ico('close', size: 17, color: Color(0xFF999999)))),
+        ]),
+      );
 }
 
 // ───────────────── friends
@@ -736,7 +802,7 @@ class FriendsScreen extends StatefulWidget {
 
 class _FriendsState extends State<FriendsScreen> {
   final ctrl = TextEditingController();
-  Widget personRow(String name, String handle, Color color, Widget trailing) => Container(
+  Widget personRow(String name, String handle, Color color, Widget trailing, {String? photoUrl}) => Container(
         constraints: const BoxConstraints(minHeight: 70),
         margin: const EdgeInsets.only(bottom: 9),
         padding: const EdgeInsets.fromLTRB(11, 9, 11, 9),
@@ -751,7 +817,7 @@ class _FriendsState extends State<FriendsScreen> {
                   offset: const Offset(0, 7))
             ]),
         child: Row(children: [
-          Avatar(name, color: color),
+          Avatar(name, color: color, photoUrl: photoUrl),
           const SizedBox(width: 12),
           Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -767,50 +833,28 @@ class _FriendsState extends State<FriendsScreen> {
     final s = AppScope.of(context);
     final q = s.friendQuery;
     return Column(children: [
-      Header('친구', right: Builder(builder: (bc) => IconBtn('bell', color: const Color(0xFF654991), onTap: () => showNoNotice(bc)))),
+      Header('내 친구',
+          transparent: true,
+          onBack: () => s.go('groupList'),
+          right: Builder(builder: (bc) => IconBtn('bell', color: const Color(0xFF654991), onTap: () => showNoNotice(bc)))),
       Expanded(
-        child: Scroll(nav: true, bottom: 25, [
-          Container(
-            height: 52,
-            margin: const EdgeInsets.only(top: 9, bottom: 7),
-            padding: const EdgeInsets.symmetric(horizontal: 14),
-            decoration: BoxDecoration(
-                color: Colors.white.withOpacity(0.78),
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: const Color(0xFFDED2EE)),
-                boxShadow: [
-                  BoxShadow(
-                      color: const Color(0xFF543E74).withOpacity(0.06),
-                      blurRadius: 18,
-                      offset: const Offset(0, 8))
-                ]),
-            child: Row(children: [
-              const Ico('search', color: Color(0xFF948E99)),
-              const SizedBox(width: 9),
-              Expanded(
-                child: TextField(
-                  controller: ctrl,
-                  onChanged: (v) => s.update(() => s.friendQuery = v),
-                  style: noto(13),
-                  decoration: InputDecoration(
-                      border: InputBorder.none,
-                      isDense: true,
-                      hintText: '아이디 또는 닉네임 검색',
-                      hintStyle: noto(13, color: const Color(0xFF948E99))),
-                ),
-              ),
-              if (q.isNotEmpty)
-                Tap(
-                    onTap: () {
+        child: Scroll(top: 4, bottom: 30, [
+          SearchField(
+              hint: '친구 이름 검색',
+              controller: ctrl,
+              onChanged: (v) {
+                s.update(() => s.friendQuery = v);
+                s.searchHandle(v);
+              },
+              onClear: q.isEmpty
+                  ? null
+                  : () {
                       ctrl.clear();
                       s.update(() => s.friendQuery = '');
-                    },
-                    child: const Padding(
-                        padding: EdgeInsets.all(3),
-                        child: Ico('close', size: 17, color: Color(0xFF999999)))),
-            ]),
-          ),
-          if (q.isNotEmpty) ...[
+                    }),
+          if (s.online)
+            ..._online(s, q)
+          else if (q.isNotEmpty) ...[
             sectionTitle('검색 결과', count: '${_matches(s, q).length}'),
             if (_matches(s, q).isEmpty)
               Padding(
@@ -940,6 +984,102 @@ class _FriendsState extends State<FriendsScreen> {
         ]),
       ),
     ]);
+  }
+
+  Widget _friendBadge() => Row(children: [
+        const Ico('check', size: 14, color: C.green),
+        const SizedBox(width: 3),
+        Text('친구', style: noto(11, w: FontWeight.w700, color: C.green)),
+      ]);
+
+  /// 서버 모드: 받은 요청 / 내 친구 / 핸들 검색 결과
+  List<Widget> _online(AppState s, String q) {
+    final k = q.trim().toLowerCase();
+    if (k.isNotEmpty) {
+      final mine = s.visibleFriends
+          .where((f) => f.name.toLowerCase().contains(k) || f.handle.toLowerCase().contains(k) || s.nick(f).toLowerCase().contains(k))
+          .toList();
+      final r = s.searchResult;
+      final extra = r != null && !mine.any((f) => f.id == r.user.id) ? r : null;
+      final count = mine.length + (extra == null ? 0 : 1);
+      return [
+        sectionTitle('검색 결과', count: '$count'),
+        for (final f in mine) personRow(s.nick(f), f.handle, f.color, _friendBadge(), photoUrl: f.photoUrl),
+        if (extra != null)
+          personRow(
+              extra.user.name,
+              extra.user.handle,
+              extra.user.color,
+              extra.relation == 'friend'
+                  ? _friendBadge()
+                  : extra.relation == 'request_sent'
+                      ? _small('요청 보냄', true, () => s.showToast('상대방의 수락을 기다리고 있어요'))
+                      : extra.relation == 'request_received'
+                          ? _small('요청 수락', false, () async {
+                              final req = s.sIncoming.where((x) => x.user.id == extra.user.id).toList();
+                              if (req.isEmpty) return;
+                              await s.serverDo(() => SocialApi.acceptRequest(req.first.id), ok: '${extra.user.name}님과 친구가 되었어요');
+                              s.searchHandle(q);
+                            })
+                          : _small('친구 요청', false, () async {
+                              final ok = await s.serverDo(() => SocialApi.sendRequest(extra.user.id), ok: '친구 요청을 보냈어요', reload: false);
+                              if (ok) s.searchHandle(q);
+                            }),
+              photoUrl: extra.user.photoUrl),
+        if (count == 0)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 60, horizontal: 20),
+            child: Column(children: [
+              Text('검색 결과가 없어요', style: noto(16, w: FontWeight.w700)),
+              const SizedBox(height: 8),
+              Text('친구가 아닌 사람은 아이디(@핸들)를 정확히 입력하면 찾을 수 있어요.', textAlign: TextAlign.center, style: noto(12, color: C.muted)),
+            ]),
+          ),
+      ];
+    }
+    return [
+      if (s.sIncoming.isNotEmpty) ...[
+        sectionTitle('받은 요청', count: '${s.sIncoming.length}'),
+        for (final r in s.sIncoming)
+          Container(
+            margin: const EdgeInsets.only(bottom: 9),
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+                color: const Color(0xFFFFF9CA).withOpacity(0.88),
+                borderRadius: BorderRadius.circular(22),
+                border: Border.all(color: const Color(0xFFEADB91))),
+            child: Row(children: [
+              Avatar(r.user.name, color: r.user.color, photoUrl: r.user.photoUrl),
+              const SizedBox(width: 9),
+              Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(r.user.name, style: noto(14, w: FontWeight.w700)),
+                Text(r.user.handle, style: noto(11, color: C.muted)),
+              ])),
+              Tap(
+                onTap: () => s.serverDo(() => SocialApi.declineRequest(r.id)),
+                child: Container(
+                    width: 34,
+                    height: 34,
+                    decoration: const BoxDecoration(color: Color(0xFFEBE8ED), shape: BoxShape.circle),
+                    child: const Center(child: Ico('close', size: 17, color: Color(0xFF817B85)))),
+              ),
+              const SizedBox(width: 9),
+              Tap(
+                onTap: () => s.serverDo(() => SocialApi.acceptRequest(r.id), ok: '${r.user.name}님과 친구가 되었어요'),
+                child: Container(
+                    width: 34,
+                    height: 34,
+                    decoration: const BoxDecoration(color: C.purple, shape: BoxShape.circle),
+                    child: const Center(child: Ico('check', size: 17, color: Colors.white))),
+              ),
+            ]),
+          ),
+      ],
+      sectionTitle('내 친구', count: '${s.visibleFriends.length}'),
+      for (final f in s.visibleFriends)
+        personRow(s.nick(f), f.handle, f.color, IconBtn('more', color: const Color(0xFF654991), onTap: () => showFriendMenu(context, s, f)), photoUrl: f.photoUrl),
+    ];
   }
 
   List<Friend> _matches(AppState s, String q) {
@@ -1231,8 +1371,15 @@ class BookCard extends StatelessWidget {
   }
 }
 
-class ArchiveScreen extends StatelessWidget {
+class ArchiveScreen extends StatefulWidget {
   const ArchiveScreen({super.key});
+  @override
+  State<ArchiveScreen> createState() => _ArchiveState();
+}
+
+class _ArchiveState extends State<ArchiveScreen> {
+  bool searching = false;
+
   @override
   Widget build(BuildContext context) {
     final s = AppScope.of(context);
@@ -1241,42 +1388,25 @@ class ArchiveScreen extends StatelessWidget {
           transparent: true,
           titleColor: C.ink,
           iconColor: C.ink,
-          ),
+          right: IconBtn(searching ? 'close' : 'search', color: C.ink, onTap: () {
+            setState(() => searching = !searching);
+            if (!searching) s.update(() => s.archiveQuery = '');
+          })),
       Expanded(
         child: Scroll(nav: true, bottom: 25, [
           Padding(
             padding: const EdgeInsets.fromLTRB(2, 25, 2, 12),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              if (searching) ...[
+                SearchField(hint: '책 제목 검색', autofocus: true, onChanged: (v) => s.update(() => s.archiveQuery = v)),
+                const SizedBox(height: 20),
+              ],
               Text('이야기 보관함', style: dm(9, color: C.purpleDark, ls: 1.35)),
               const SizedBox(height: 10),
               Text('함께 쌓아 온\n우리의 이야기책', style: jalnan(27, height: 1.35)),
               const SizedBox(height: 8),
               Text('${s.groupMade ? 4 : 3}권의 책 · ${s.savedNew ? 11 : 10}개의 에피소드',
                   style: noto(11, color: C.muted)),
-              Container(
-                height: 52,
-                margin: const EdgeInsets.only(top: 14),
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                decoration: BoxDecoration(
-                    color: Colors.white.withOpacity(0.78),
-                    borderRadius: BorderRadius.circular(18),
-                    border: Border.all(color: const Color(0xFFDED2EE))),
-                child: Row(children: [
-                  const Ico('search', color: Color(0xFF948E99)),
-                  const SizedBox(width: 9),
-                  Expanded(
-                    child: TextField(
-                      onChanged: (v) => s.update(() => s.archiveQuery = v),
-                      style: noto(13),
-                      decoration: InputDecoration(
-                          border: InputBorder.none,
-                          isDense: true,
-                          hintText: '책 제목 검색',
-                          hintStyle: noto(13, color: const Color(0xFF948E99))),
-                    ),
-                  ),
-                ]),
-              ),
             ]),
           ),
           Padding(
@@ -1293,7 +1423,7 @@ class ArchiveScreen extends StatelessWidget {
                       () => s.openArchiveBook('created')),
               ];
               final names = ['망원동 삼총사', '한강 산책부', '점심 원정대', if (s.groupMade) (s.groupName.isEmpty ? '새로운 모임' : s.groupName)];
-              final k = s.archiveQuery.trim();
+              final k = searching ? s.archiveQuery.trim() : '';
               final shown = [for (var i = 0; i < cards.length; i++) if (k.isEmpty || names[i].contains(k)) cards[i]];
               if (shown.isEmpty) {
                 return Padding(

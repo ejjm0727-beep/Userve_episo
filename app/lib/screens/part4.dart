@@ -12,16 +12,19 @@ import 'part7.dart';
 class ComicPanel extends StatelessWidget {
   final int index;
   final String text, who, image;
+  final ImageProvider? url; // 서버 그림
   final bool selected, small;
   final double? height;
   final VoidCallback? onTap;
   const ComicPanel(this.index, this.image,
-      {super.key, this.text = '', this.who = '', this.selected = false, this.small = false, this.height, this.onTap});
+      {super.key, this.url, this.text = '', this.who = '', this.selected = false, this.small = false, this.height, this.onTap});
   @override
   Widget build(BuildContext context) {
     const aligns = [Alignment(0, 0), Alignment(-0.44, 0), Alignment(0.44, 0), Alignment(0, 0.36)];
-    Widget img = Image.asset(asset(image), fit: BoxFit.cover, alignment: aligns[index % 4], width: double.infinity, height: double.infinity);
-    if (index % 4 == 3) img = Transform.scale(scale: 1.08, child: img);
+    Widget img = url != null
+        ? Image(image: url!, fit: BoxFit.cover, width: double.infinity, height: double.infinity, errorBuilder: (_, __, ___) => Image.asset(asset(image), fit: BoxFit.cover))
+        : Image.asset(asset(image), fit: BoxFit.cover, alignment: aligns[index % 4], width: double.infinity, height: double.infinity);
+    if (url == null && index % 4 == 3) img = Transform.scale(scale: 1.08, child: img);
     return Tap(
       onTap: onTap,
       child: Container(
@@ -69,21 +72,29 @@ class ComicPanel extends StatelessWidget {
   }
 }
 
-Widget comicGrid(AppState s, {double h = 200}) {
+Widget comicGrid(AppState s, {double h = 200, double radius = 5, bool vertical = false}) {
   Widget cell(int i) => Expanded(
       child: SizedBox(
           height: h,
-          child: ComicPanel(i, comicStyles[s.selectedStyle].image, height: h, who: s.panelPeople[i], text: s.panelTexts[i])));
+          child: ComicPanel(i, comicStyles[s.selectedStyle].image, url: s.panelUrl(i) == null ? null : s.serverImage(s.panelUrl(i)!), height: h, who: s.panelPeople[i], text: s.panelTexts[i])));
   return Container(
     padding: const EdgeInsets.all(7),
+    clipBehavior: Clip.antiAlias,
     decoration: BoxDecoration(
         color: C.purpleDeep,
-        borderRadius: BorderRadius.circular(5),
+        borderRadius: BorderRadius.circular(radius),
         boxShadow: [BoxShadow(color: const Color(0xFF372748).withOpacity(0.18), blurRadius: 35, offset: const Offset(0, 17))]),
     child: Column(children: [
-      Row(children: [cell(0), const SizedBox(width: 7), cell(1)]),
-      const SizedBox(height: 7),
-      Row(children: [cell(2), const SizedBox(width: 7), cell(3)]),
+      if (vertical)
+        for (var i = 0; i < 4; i++) ...[
+          if (i > 0) const SizedBox(height: 7),
+          Row(children: [cell(i)]),
+        ]
+      else ...[
+        Row(children: [cell(0), const SizedBox(width: 7), cell(1)]),
+        const SizedBox(height: 7),
+        Row(children: [cell(2), const SizedBox(width: 7), cell(3)]),
+      ],
     ]),
   );
 }
@@ -95,13 +106,13 @@ class SpeakersScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = AppScope.of(context);
     const quotes = ['비 온다, 우산 있는 사람?', '내 우산에 다 들어와!', '진짜 가능한 거 맞아?', '마음만은 가능했지!'];
-    final ids = ['me', ...s.participants];
+    final ids = [s.online ? s.myId : 'me', ...s.participants];
     return Column(children: [
-      Header('목소리 연결', onBack: () => s.go('review')),
+      Header('목소리 주인 찾기', onBack: () => s.go('review')),
       Expanded(
         child: Scroll(top: 20, bottom: 38, [
           const StepBar(1, 3),
-          introCopy('누구의 목소리일까요?', '목소리를\n연결해 주세요', '샘플을 듣고 실제 참여자와 연결해 주세요.', compact: true),
+          introCopy('AI가 ${s.speakerIds.length}명의 목소리를 찾았어요', '누구의 목소리인지\n알려주세요', '샘플을 듣고 실제 참여자와 연결해 주세요.', compact: true),
           for (var idx = 0; idx < s.speakerIds.length; idx++)
             Container(
               margin: const EdgeInsets.only(bottom: 12),
@@ -113,7 +124,7 @@ class SpeakersScreen extends StatelessWidget {
               child: Column(children: [
                 Row(children: [
                   Tap(
-                    onTap: () => s.showToast('화자 ${s.speakerIds[idx]}의 목소리 샘플을 재생해요'),
+                    onTap: () => s.online ? s.playSample(s.speakerIds[idx]) : s.showToast('화자 ${s.speakerIds[idx]}의 목소리 샘플을 재생해요'),
                     child: Container(
                         width: 38,
                         height: 38,
@@ -125,7 +136,7 @@ class SpeakersScreen extends StatelessWidget {
                       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Text('화자 ${s.speakerIds[idx]}', style: noto(12, w: FontWeight.w700)),
                     const SizedBox(height: 3),
-                    Text('“${quotes[idx]}”', style: noto(9, color: C.muted)),
+                    Text('“${s.online && idx < s.sSpeakers.length ? s.sSpeakers[idx].sampleText : quotes[idx]}”', maxLines: 2, overflow: TextOverflow.ellipsis, style: noto(9, color: C.muted)),
                   ])),
                   Row(children: [
                     for (final h in [16.0, 25.0, 11.0, 16.0])
@@ -138,7 +149,7 @@ class SpeakersScreen extends StatelessWidget {
                   child: Row(children: [
                     for (final id in ids)
                       Builder(builder: (_) {
-                        final f = id == 'me' ? null : allFriends.firstWhere((x) => x.id == id);
+                        final f = (id == 'me' || id == s.myId) ? null : s.friendById(id);
                         final nm = f?.name ?? s.displayName;
                         final sel = s.assignments[s.speakerIds[idx]] == id;
                         return Tap(
@@ -151,7 +162,7 @@ class SpeakersScreen extends StatelessWidget {
                                 borderRadius: BorderRadius.circular(18),
                                 border: Border.all(color: sel ? C.purple : C.line)),
                             child: Row(children: [
-                              Avatar(nm, color: f?.color ?? const Color(0xFFDDCCFA), size: 29, border: false),
+                              Avatar(nm, color: f?.color ?? const Color(0xFFDDCCFA), photoUrl: f?.photoUrl, size: 29, border: false),
                               const SizedBox(width: 4),
                               Text(nm, style: noto(10, w: sel ? FontWeight.w700 : FontWeight.w400, color: sel ? C.purpleDark : C.ink)),
                               if (sel) ...[const SizedBox(width: 4), const Ico('check', size: 13, color: C.purpleDark)],
@@ -164,7 +175,7 @@ class SpeakersScreen extends StatelessWidget {
               ]),
             ),
           const SizedBox(height: 4),
-          Btn('목소리 연결 완료', onTap: s.allSpeakersAssigned ? () => s.go('scenes') : null),
+          Btn('목소리 연결 완료', onTap: s.allSpeakersAssigned ? (s.online ? s.saveSpeakersAndLoadScenes : () => s.go('scenes')) : null),
         ]),
       ),
     ]);
@@ -183,9 +194,9 @@ class ScenesScreen extends StatelessWidget {
         child: Scroll(top: 20, bottom: 38, [
           const StepBar(2, 3),
           introCopy('기억하고 싶은 한 장면', 'AI가 발견한\n우리의 순간이에요', '웹툰으로 만들 장면 하나를 골라 주세요.', compact: true),
-          for (var idx = 0; idx < scenes.length; idx++)
+          for (var idx = 0; idx < s.sceneItems.length; idx++)
             Builder(builder: (_) {
-              final sc = scenes[idx];
+              final sc = s.sceneItems[idx];
               final sel = s.selectedScene == idx;
               return Tap(
                 onTap: () => s.update(() => s.selectedScene = idx),
@@ -330,7 +341,7 @@ class StylesScreen extends StatelessWidget {
                 Expanded(flex: 54, child: txt(2)),
               ])),
           const SizedBox(height: 25),
-          Btn('웹툰 만들기', icon: 'spark', onTap: () => s.go('generation')),
+          Btn('웹툰 만들기', icon: 'spark', onTap: () => s.go('frame')),
           const SizedBox(height: 10),
           // 임시: 오류 화면 확인용 (확인 후 삭제)
           Btn('[임시] 오류 페이지 보기', kind: BtnKind.secondary, onTap: () {
@@ -340,6 +351,104 @@ class StylesScreen extends StatelessWidget {
         ]),
       ),
     ]);
+  }
+}
+
+// ───────── 프레임 선택
+class FrameScreen extends StatelessWidget {
+  const FrameScreen({super.key});
+  @override
+  Widget build(BuildContext context) {
+    final s = AppScope.of(context);
+    final sel = s.frameShape;
+
+    // 시안(402x874) 좌표를 그대로 옮긴 그림 영역: 세로 175~775
+    Widget art(String id, String file, double left, double top, double w, double h) => Positioned(
+          left: left,
+          top: top - 175,
+          width: w,
+          height: h,
+          child: GestureDetector(
+            onTap: () => s.update(() => s.frameShape = id),
+            child: ImageFiltered(
+              enabled: sel != null && sel != id,
+              imageFilter: ImageFilter.blur(sigmaX: 5, sigmaY: 5, tileMode: TileMode.decal),
+              child: Image.asset(asset(file), fit: BoxFit.fill),
+            ),
+          ),
+        );
+
+    Widget choice(String id, String label, double cx, double top) => Positioned(
+          left: cx - 60,
+          top: top - 175,
+          width: 120,
+          child: Tap(
+            onTap: () => s.update(() => s.frameShape = id),
+            child: Column(children: [
+              Text(label, style: jalnan(22, color: const Color(0xFF4A3A68))),
+              const SizedBox(height: 18),
+              Container(
+                width: 30,
+                height: 30,
+                decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: Colors.white,
+                    gradient: sel == id
+                        ? const LinearGradient(begin: Alignment(-0.7, -1), end: Alignment(0.7, 1), colors: [Color(0xFFC097EE), Color(0xFF9566D3)])
+                        : null,
+                    boxShadow: [BoxShadow(color: const Color(0xFF5A4690).withOpacity(0.18), blurRadius: 10, offset: const Offset(0, 5))]),
+                child: sel == id ? const Center(child: Ico('check', size: 17, color: Colors.white)) : null,
+              ),
+            ]),
+          ),
+        );
+
+    return Container(
+      decoration: const BoxDecoration(
+          gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Color(0xFFD6CCFD), Color(0xFFD2D2FE), Color(0xFFD6D9FE), Color(0xFFD9D9FE), Color(0xFFE4DEFD), Color(0xFFEEE3FD), Color(0xFFEADFFD)],
+              stops: [0, 0.27, 0.4, 0.5, 0.65, 0.78, 1])),
+      child: Stack(children: [
+        Positioned(left: 0, right: 0, bottom: 0, child: Opacity(opacity: 0.55, child: Image.asset(asset('generation-loading/front-clouds.png'), fit: BoxFit.fitWidth))),
+        for (final p in const [(14.0, 92.0, 22.0), (360.0, 116.0, 12.0), (368.0, 420.0, 12.0), (10.0, 520.0, 13.0)])
+          Positioned(left: p.$1, top: p.$2, child: Ico('spark', size: p.$3, color: const Color(0xFFFFF4BC), fill: const Color(0xFFFFF4BC))),
+        Column(children: [
+          Header('프레임 선택', transparent: true, onBack: () => s.go('styles')),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(34, 4, 24, 0),
+            child: SizedBox(
+              width: double.infinity,
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('어떤 모양으로 담을까요?', style: noto(25, color: const Color(0xFF3E3152), ls: -0.8)),
+                const SizedBox(height: 6),
+                Text('우리의 이야기를 담을 프레임을 골라요', style: noto(13, color: const Color(0xFF6B607C))),
+              ]),
+            ),
+          ),
+          Expanded(
+            child: FittedBox(
+              fit: BoxFit.contain,
+              child: SizedBox(
+                width: 402,
+                height: 600,
+                child: Stack(clipBehavior: Clip.none, children: [
+                  art('vertical', 'frame-vertical.png', 3, 188, 234, 340),
+                  art('grid', 'frame-grid.png', 132, 490, 255, 280),
+                  choice('vertical', '세로형', 287, 314),
+                  choice('grid', '격자형', 88, 576),
+                ]),
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(22, 8, 22, 28),
+            child: Btn('다음으로', onTap: sel == null ? null : () => s.go('generation')),
+          ),
+        ]),
+      ]),
+    );
   }
 }
 
@@ -494,17 +603,18 @@ class _LoadingState extends State<LoadingScreen> with SingleTickerProviderStateM
         Positioned(
           left: 0,
           right: 0,
-          top: tall ? 88 : (88 > top + 18 ? 88 : top + 18),
+          top: tall ? 80 : (80 > top + 18 ? 80 : top + 18),
           child: Column(children: [
-            brandLogo(inverse: true, height: 40),
-            SizedBox(height: tall ? 10 : 5),
+            brandLogo(inverse: true, height: tall ? 76 : 60),
+            SizedBox(height: tall ? 8 : 4),
             Text('우리의 이야기가 웹툰이 되는 중...',
                 style: noto(14, w: FontWeight.w600, color: Colors.white.withOpacity(0.94), ls: -0.28,
                     shadows: [Shadow(color: const Color(0xFF5A4485).withOpacity(0.2), blurRadius: 8, offset: const Offset(0, 2))])),
           ]),
         ),
         Positioned.fill(
-          child: Center(
+          child: Align(
+              alignment: const Alignment(0, -0.08),
               child: SizedBox(
                 height: tall ? 304 : 250,
                 width: tall ? 398 : double.infinity,
@@ -632,43 +742,54 @@ class ResultScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = AppScope.of(context);
-    final sc = scenes[s.selectedScene ?? 0];
+    final sc = s.sceneItems[s.selectedScene ?? 0];
     return Column(children: [
-      Header('완성된 웹툰', onBack: () => s.go('styles'), right: IconBtn('more', onTap: () {})),
+      Header('완성된 웹툰', transparent: true, titleColor: const Color(0xFF3E3152), onBack: () => s.go('styles'), right: IconBtn('more', onTap: () {})),
       Expanded(
         child: Stack(children: [
           SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(22, 0, 22, 130),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(2, 26, 2, 18),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('망원동 삼총사 · 새로운 에피소드', style: noto(10, w: FontWeight.w800, color: C.purpleDark)),
-                  const SizedBox(height: 8),
-                  Text(sc.title, style: noto(23, w: FontWeight.w700, ls: -0.8)),
-                  const SizedBox(height: 6),
+              Container(
+                margin: const EdgeInsets.fromLTRB(0, 8, 0, 20),
+                padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
+                decoration: BoxDecoration(
+                    color: Colors.white.withOpacity(0.82),
+                    borderRadius: BorderRadius.circular(28),
+                    border: Border.all(color: const Color(0xFFDCD3EA))),
+                child: Column(children: [
+                  Text('${s.online ? s.activeGroup.name : "망원동 삼총사"} · ${s.online && s.episode?.episodeNo != null ? "${s.episode!.episodeNo}화" : "새로운 에피소드"}', style: noto(10, w: FontWeight.w800, color: C.purpleDark)),
+                  const SizedBox(height: 9),
+                  Text(s.online && (s.episode?.title ?? '').isNotEmpty ? s.episode!.title : sc.title, textAlign: TextAlign.center, style: noto(22, color: const Color(0xFF2D2640), ls: -0.8)),
+                  const SizedBox(height: 7),
                   Text(comicStyles[s.selectedStyle].name, style: noto(11, color: C.muted)),
                 ]),
               ),
-              comicGrid(s),
+              comicGrid(s, h: 215, radius: 18, vertical: s.frameShape == 'vertical'),
             ]),
           ),
           Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
+            left: 16,
+            right: 16,
+            bottom: 18,
             child: Container(
-              padding: const EdgeInsets.fromLTRB(22, 22, 22, 22),
+              padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [const Color(0xFFF7F3FF).withOpacity(0), const Color(0xFFF7F3FF)],
-                      stops: const [0, 0.35])),
+                  color: Colors.white.withOpacity(0.95),
+                  borderRadius: BorderRadius.circular(28),
+                  boxShadow: [BoxShadow(color: const Color(0xFF533E71).withOpacity(0.14), blurRadius: 24, offset: const Offset(0, 10))]),
               child: Row(children: [
-                Expanded(child: Btn('수정하기', kind: BtnKind.secondary, icon: 'edit', onTap: () => s.go('edit'))),
+                Expanded(
+                    flex: 5,
+                    child: Btn('수정하기',
+                        kind: BtnKind.secondary,
+                        icon: 'edit',
+                        bg: const Color(0xFFFFF7C7),
+                        fg: const Color(0xFF594C28),
+                        border: const Color(0xFFEBD878),
+                        onTap: () => s.go('edit'))),
                 const SizedBox(width: 10),
-                Expanded(child: Btn('저장하기', icon: 'check', onTap: s.saveComic)),
+                Expanded(flex: 7, child: Btn('저장하기', icon: 'check', onTap: s.saveComic)),
               ]),
             ),
           ),
@@ -709,7 +830,7 @@ class _EditState extends State<EditScreen> {
               child: Row(children: [
                 for (var k = 0; k < 4; k++) ...[
                   if (k > 0) const SizedBox(width: 7),
-                  Expanded(child: ComicPanel(k, img, small: true, height: 78, selected: i == k, onTap: () => s.update(() => s.editingPanel = k))),
+                  Expanded(child: ComicPanel(k, img, url: s.panelUrl(k) == null ? null : s.serverImage(s.panelUrl(k)!), small: true, height: 78, selected: i == k, onTap: () => s.update(() => s.editingPanel = k))),
                 ]
               ]),
             ),
@@ -719,7 +840,7 @@ class _EditState extends State<EditScreen> {
                   width: 185,
                   padding: const EdgeInsets.all(7),
                   decoration: BoxDecoration(color: C.purpleDeep, borderRadius: BorderRadius.circular(16)),
-                  child: ComicPanel(i, img, height: 220, who: s.panelPeople[i], text: s.panelTexts[i])),
+                  child: ComicPanel(i, img, url: s.panelUrl(i) == null ? null : s.serverImage(s.panelUrl(i)!), height: 220, who: s.panelPeople[i], text: s.panelTexts[i])),
             ),
             const SizedBox(height: 18),
             Container(height: 4, decoration: BoxDecoration(color: const Color(0xFFE4DAF5), borderRadius: BorderRadius.circular(9))),
@@ -747,16 +868,22 @@ class _EditState extends State<EditScreen> {
               padding: const EdgeInsets.symmetric(horizontal: 14),
               decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14), border: Border.all(color: const Color(0xFFDED8E4))),
               child: DropdownButton<String>(
-                value: s.panelPeople[i],
+                value: (s.online ? [s.displayName, ...s.participants.map((id) => s.friendById(id).name)] : ['민지', '소연', '지훈']).contains(s.panelPeople[i]) ? s.panelPeople[i] : null,
                 isExpanded: true,
                 underline: const SizedBox(),
                 style: noto(14),
-                items: [for (final n in ['민지', '소연', '지훈']) DropdownMenuItem(value: n, child: Text(n))],
+                items: [for (final n in s.online ? [s.displayName, ...s.participants.map((id) => s.friendById(id).name)] : ['민지', '소연', '지훈']) DropdownMenuItem(value: n, child: Text(n))],
                 onChanged: (v) => s.update(() => s.panelPeople[i] = v!),
               ),
             ),
             const SizedBox(height: 24),
-            Btn('수정 내용 적용하기', onTap: () {
+            Btn('수정 내용 적용하기', onTap: () async {
+              if (s.online) {
+                final who = s.panelPeople[i];
+                final ids = {s.displayName: s.myId, for (final id in s.participants) s.friendById(id).name: id};
+                final ok = await s.editPanel(i, dialogue: s.panelTexts[i], speakerUserId: ids[who]);
+                if (!ok) return;
+              }
               s.showToast('${i + 1}번 패널에 수정 내용을 반영했어요');
               s.go('result');
             }),

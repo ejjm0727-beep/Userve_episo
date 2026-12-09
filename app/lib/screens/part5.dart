@@ -45,13 +45,13 @@ class SavedScreen extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.fromLTRB(0, 18, 0, 24),
                 child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                  for (final f in friends)
+                  for (final f in (s.online ? s.membersOf(s.selectedArchiveBookId).take(3).map(s.friendById).toList() : friends))
                     Padding(
                       padding: const EdgeInsets.only(left: 0),
                       child: Transform.translate(
                         offset: const Offset(-2.5, 0),
                         child: Stack(children: [
-                          Avatar(f.initials, color: f.color, size: 40),
+                          Avatar(f.name, color: f.color, photoUrl: f.photoUrl, size: 40),
                           Positioned(
                               right: -1, bottom: 0,
                               child: Container(
@@ -103,11 +103,29 @@ class _EpisodesState extends State<EpisodesScreen> {
       actions: [
         dlgBtn(context, '삭제', () {
           Navigator.pop(context);
+          if (s.online && ep.id != null) {
+            s.deleteServerEpisode(ep.id!);
+            return;
+          }
           s.update(() => s.deletedEpisodes.add('${s.selectedArchiveBookId}-${ep.no}'));
           s.showToast('내 보관함에서 삭제했어요');
         }, danger: true),
         dlgBtn(context, '취소', () => Navigator.pop(context), primary: false),
       ]);
+
+  /// 에피소드 미리보기는 웹툰 안쪽과 같은 그림체(선택한 스타일)의 그림으로 보여 준다.
+  Widget _thumb(AppState s, int no) {
+    final st = s.online ? s.sEpisodes[s.selectedArchiveBookId]?.where((e) => e.no == no).toList() : null;
+    if (st != null && st.isNotEmpty) {
+      final i = AppState.styleKeys.indexOf(st.first.styleKey);
+      if (i >= 0) return ClipRRect(borderRadius: BorderRadius.circular(16), child: Image.asset(asset(comicStyles[i].image), width: 108, height: 76, fit: BoxFit.cover));
+    }
+    const aligns = [Alignment(0, 0), Alignment(-0.44, 0), Alignment(0.44, 0), Alignment(0, 0.36)];
+    return ClipRRect(
+        borderRadius: BorderRadius.circular(16),
+        child: Image.asset(asset(comicStyles[s.selectedStyle].image),
+            width: 108, height: 76, fit: BoxFit.cover, alignment: aligns[(no - 1) % 4]));
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -116,6 +134,8 @@ class _EpisodesState extends State<EpisodesScreen> {
     final eps = s.episodes;
     return Column(children: [
       Header(b.name,
+          transparent: true,
+          titleColor: const Color(0xFF3E3152),
           onBack: () => s.go('archive'),
           right: editing
               ? Tap(
@@ -144,30 +164,41 @@ class _EpisodesState extends State<EpisodesScreen> {
                         decoration: BoxDecoration(
                             gradient: LinearGradient(
                                 begin: Alignment(-0.98, -0.17), end: Alignment(0.98, 0.17),
-                                colors: [Color(0xE0FCF9FF), Color(0xADEDE5FF), Color(0x61FFFAE1)],
-                                stops: [0, 0.56, 1])))),
+                                colors: [Color(0xF2FCF9FF), Color(0xCCEDE5FF), Color(0x80FFFAE1)],
+                                stops: [0, 0.6, 1])))),
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(24, 35, 24, 22),
+                  padding: const EdgeInsets.fromLTRB(24, 30, 24, 22),
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text('우리의 만화책', style: dm(9, w: FontWeight.w700, color: const Color(0xFF4D3A63), ls: 1.35)),
-                const SizedBox(height: 16),
-                Text('${b.headline[0]}\n${b.headline[1]}', style: jalnan(26, height: 1.35, color: const Color(0xFF4D3A63))),
+                Text('우 리 의  만 화 책', style: noto(10, w: FontWeight.w800, color: const Color(0xFF4D3A63), ls: 1.2)),
+                const SizedBox(height: 18),
+                Text('${b.headline[0]}\n${b.headline[1]}', style: noto(28, height: 1.3, ls: -1.1, color: const Color(0xFF4D3A63))),
                 const SizedBox(height: 20),
-                Row(children: [
-                  for (var i = 0; i < friends.length; i++)
-                    Transform.translate(offset: Offset(-8.0 * i, 0), child: Avatar(friends[i].initials, color: friends[i].color, size: 35)),
-                  Transform.translate(
-                      offset: Offset(-8.0 * (friends.length - 1) + 8, 0),
-                      child: Text('${b.memberCount}명의 이야기', style: noto(9, color: const Color(0xFF675778)))),
-                ]),
+                Builder(builder: (_) {
+                  // 4명 이상인 모임은 나 + 친구, 3명 모임(망원동)은 친구 세 명을 보여준다. (시안 기준)
+                  final n = b.memberCount.clamp(1, 4);
+                  final people = <(String, Color, ImageProvider?)>[
+                    if (n != 3) (s.displayName, const Color(0xFFDDCCFA), s.profilePhoto),
+                    if (s.online)
+                      for (final id in s.membersOf(s.selectedArchiveBookId).take(3)) (s.friendById(id).name, s.friendById(id).color, s.photoOf(s.friendById(id)))
+                    else
+                      for (final f in friends.take(n == 3 ? 3 : n - 1)) (f.name, f.color, null),
+                  ];
+                  return Row(children: [
+                    for (var i = 0; i < people.length; i++)
+                      Transform.translate(offset: Offset(-8.0 * i, 0), child: Avatar(people[i].$1, color: people[i].$2, image: people[i].$3, size: 38)),
+                    Transform.translate(
+                        offset: Offset(-8.0 * (people.length - 1) + 10, 0),
+                        child: Text('${b.memberCount}명의 이야기', style: noto(10, color: const Color(0xFF675778)))),
+                  ]);
+                }),
               ])),
               ]),
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(22, 22, 22, 8),
               child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                Text('차례', style: dm(9, w: FontWeight.w700, color: C.purpleDark, ls: 1.1)),
-                Text('${eps.length}개의 에피소드', style: noto(10, w: FontWeight.w700, color: C.muted)),
+                Text('차례', style: noto(11, w: FontWeight.w800, color: C.purpleDark)),
+                Text('${eps.length}개의 에피소드', style: noto(11, w: FontWeight.w800, color: const Color(0xFF6F6580))),
               ]),
             ),
             Padding(
@@ -187,23 +218,30 @@ class _EpisodesState extends State<EpisodesScreen> {
                       s.go('reader');
                     },
                     child: Container(
-                      constraints: const BoxConstraints(minHeight: 86),
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: C.line))),
+                      constraints: const BoxConstraints(minHeight: 96),
+                      margin: const EdgeInsets.only(bottom: 14),
+                      padding: EdgeInsets.fromLTRB(12, 12, 20, 12),
+                      decoration: BoxDecoration(
+                          color: Colors.white.withOpacity(0.82),
+                          borderRadius: BorderRadius.circular(28),
+                          border: Border.all(color: const Color(0xFFDCD3EA)),
+                          boxShadow: [BoxShadow(color: const Color(0xFF533E71).withOpacity(0.05), blurRadius: 16, offset: const Offset(0, 6))]),
                       child: Row(children: [
+                        _thumb(s, ep.no),
+                          const SizedBox(width: 14),
                         Expanded(
-                          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                            Text('${ep.no.toString().padLeft(2, '0')}화', style: noto(9, w: FontWeight.w700, color: C.purpleDark)),
-                            const SizedBox(height: 3),
-                            Text(ep.title, style: noto(14, w: FontWeight.w700)),
-                            const SizedBox(height: 3),
-                            Text(ep.date, style: noto(9, color: C.muted)),
+                          child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Text('${ep.no.toString().padLeft(2, '0')}화', style: noto(11, w: FontWeight.w800, color: C.purpleDark)),
+                            const SizedBox(height: 5),
+                            Text(ep.title, style: noto(16, color: const Color(0xFF2D2640))),
+                            const SizedBox(height: 5),
+                            Text(ep.date, style: noto(11, color: C.muted)),
                           ]),
                         ),
                         const SizedBox(width: 16),
                         editing
-                            ? const Ico('trash', size: 20, color: C.red)
-                            : const Ico('chevron', size: 20, color: C.muted),
+                            ? const Ico('trash', size: 22, color: C.red)
+                            : const Ico('chevron', size: 24, color: Color(0xFF2D2640)),
                       ]),
                     ),
                   ),
@@ -236,33 +274,53 @@ class ReaderScreen extends StatelessWidget {
     final ep = s.selectedEpisode;
     return Stack(children: [
       Column(children: [
-        Header('${ep.no}화', onBack: () => s.go(s.readerBack), right: IconBtn('trash', onTap: () => s.update(() => s.deleteModal = true))),
+        Header('${ep.no}화',
+            transparent: true,
+            titleColor: const Color(0xFF3E3152),
+            onBack: () => s.go(s.readerBack),
+            right: IconBtn('trash', color: const Color(0xFF654991), onTap: () => s.update(() => s.deleteModal = true))),
         Expanded(
           child: Container(
-            color: C.background,
+            color: Colors.transparent,
             child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(18, 0, 18, 35),
               child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(0, 16, 0, 22),
+                Container(
+                  margin: const EdgeInsets.fromLTRB(0, 8, 0, 22),
+                  padding: const EdgeInsets.fromLTRB(16, 22, 16, 20),
+                  decoration: BoxDecoration(
+                      color: Colors.white.withOpacity(0.82),
+                      borderRadius: BorderRadius.circular(32),
+                      border: Border.all(color: const Color(0xFFDCD3EA))),
                   child: Column(children: [
-                    Text('${s.activeArchiveBook.name} · ${ep.no}화', style: noto(10, w: FontWeight.w700, color: C.purpleDark)),
-                    const SizedBox(height: 7),
-                    Text(ep.title, textAlign: TextAlign.center, style: noto(22, w: FontWeight.w700)),
-                    const SizedBox(height: 5),
-                    Text('${ep.date} · ${comicStyles[s.selectedStyle].name}', style: noto(10, color: C.muted)),
+                    Text('${s.activeArchiveBook.name} · ${ep.no}화', style: noto(11, w: FontWeight.w800, color: C.purpleDark)),
+                    const SizedBox(height: 10),
+                    Text(ep.title, textAlign: TextAlign.center, style: noto(26, color: const Color(0xFF2D2640), ls: -0.8)),
+                    const SizedBox(height: 8),
+                    Text('${ep.date} · ${comicStyles[s.selectedStyle].name}', style: noto(11, color: C.muted)),
                   ]),
                 ),
-                comicGrid(s, h: 245),
+                comicGrid(s, h: 245, radius: 28, vertical: s.savedNew && s.selectedArchiveBookId == 'mangwon' && ep.no == 4 && s.frameShape == 'vertical'),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(0, 35, 0, 30),
                   child: Column(children: [
-                    Text('이야기 끝', style: dm(9, w: FontWeight.w700, color: C.purpleDark, ls: 1.4)),
+                    Text('이 야 기  끝', style: noto(10, w: FontWeight.w800, color: C.purpleDark, ls: 1.2)),
                     Container(width: 35, height: 2, margin: const EdgeInsets.symmetric(vertical: 13), color: C.yellow),
-                    Text('그날의 웃음은 이렇게\n한 페이지가 되었어요.', textAlign: TextAlign.center, style: noto(12, color: C.muted, height: 1.7)),
+                    Text('그날의 웃음은 이렇게\n한 페이지가 되었어요.', textAlign: TextAlign.center, style: noto(13, color: C.muted, height: 1.7)),
                   ]),
                 ),
-                Btn('목록으로 돌아가기', kind: BtnKind.secondary, onTap: () => s.go(s.readerBack == 'home' ? 'archive' : 'episodes')),
+                Tap(
+                  onTap: () => s.go(s.readerBack == 'home' ? 'archive' : 'episodes'),
+                  child: Container(
+                    height: 60,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                        color: const Color(0xFFFFEEA8),
+                        borderRadius: BorderRadius.circular(22),
+                        border: Border.all(color: const Color(0xFFF0D97C))),
+                    child: Text('목록으로 돌아가기', style: noto(15, w: FontWeight.w800, color: const Color(0xFF4A3A22))),
+                  ),
+                ),
               ]),
             ),
           ),
@@ -275,7 +333,13 @@ class ReaderScreen extends StatelessWidget {
           danger: true,
           mascot: true,
           cancel: () => s.update(() => s.deleteModal = false),
-          confirm: () {
+          confirm: () async {
+            if (s.online && ep.id != null) {
+              s.update(() => s.deleteModal = false);
+              await s.deleteServerEpisode(ep.id!);
+              s.go('episodes');
+              return;
+            }
             s.update(() {
               s.deletedEpisodes.add('${s.selectedArchiveBookId}-${ep.no}');
               s.deleteModal = false;

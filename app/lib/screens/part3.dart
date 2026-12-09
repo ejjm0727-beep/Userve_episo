@@ -27,8 +27,7 @@ class _RecordState extends State<RecordScreen> with SingleTickerProviderStateMix
     final s = AppScope.of(context);
     final st = s.recordState;
     final ringColor = st == 'recording' ? C.red : st == 'paused' ? const Color(0xFFED8FA8) : C.purple;
-    final btnBg = st == 'recording' ? const Color(0xFFFFE9EB) : st == 'paused' ? const Color(0xFFFFF1D9) : const Color(0xF4F4EEFF);
-    final inner = st == 'recording' ? C.red : st == 'paused' ? const Color(0xFFE0A53E) : null;
+
     final icon = st == 'recording' ? 'pause' : st == 'paused' ? 'play' : 'mic';
     final msg = st == 'ready' ? '준비되면 시작해 주세요' : st == 'recording' ? '지금 이 순간을 담고 있어요' : '잠시 멈췄어요';
     final lbl = st == 'ready' ? '눌러서 녹음 시작' : st == 'recording' ? '눌러서 일시 정지' : '눌러서 이어서 녹음';
@@ -108,7 +107,7 @@ class _RecordState extends State<RecordScreen> with SingleTickerProviderStateMix
                         width: 155,
                         height: 155,
                         decoration: BoxDecoration(
-                            color: btnBg,
+                            color: const Color(0xF4F4EEFF),
                             shape: BoxShape.circle,
                             border: Border.all(color: const Color(0x94FFFFFF), width: 8),
                             boxShadow: [BoxShadow(color: const Color(0xFF5C4382).withOpacity(0.18), blurRadius: 40, offset: const Offset(0, 20))]),
@@ -116,12 +115,9 @@ class _RecordState extends State<RecordScreen> with SingleTickerProviderStateMix
                           child: Container(
                             width: 86,
                             height: 86,
-                            decoration: BoxDecoration(
-                                color: inner,
-                                gradient: inner == null
-                                    ? const LinearGradient(
-                                        begin: Alignment(-0.7, -1), end: Alignment(0.7, 1), colors: [Color(0xFFB99BE8), Color(0xFF926ED1)])
-                                    : null,
+                            decoration: const BoxDecoration(
+                                gradient: LinearGradient(
+                                    begin: Alignment(-0.7, -1), end: Alignment(0.7, 1), colors: [Color(0xFFB99BE8), Color(0xFF926ED1)]),
                                 shape: BoxShape.circle),
                             child: Center(child: Ico(icon, size: 40, color: Colors.white)),
                           ),
@@ -305,7 +301,7 @@ class ReviewScreen extends StatelessWidget {
                 border: const Color(0xFFEBD878),
                 onTap: () => s.update(() => s.redoModal = true)),
             const SizedBox(height: 10),
-            Btn('이 녹음 사용하기', onTap: () => s.go('analysis')),
+            Btn(s.uploading ? '올리는 중…' : '이 녹음 사용하기', onTap: s.uploading ? null : () => s.go('analysis')),
             const SizedBox(height: 10),
             // 임시: 오류 화면 확인용 (확인 후 삭제)
             Btn('[임시] 오류 페이지 보기', kind: BtnKind.secondary, onTap: () {
@@ -323,15 +319,7 @@ class ReviewScreen extends StatelessWidget {
             body: '지금 녹음한 내용은 새 녹음으로 교체돼요.',
             confirmLabel: '다시 녹음',
             cancel: () => s.update(() => s.redoModal = false),
-            confirm: () {
-              s.update(() {
-                s.redoModal = false;
-                s.seconds = 0;
-                s.playing = false;
-                s.playTime = 0;
-              });
-              s.go('recording');
-            },
+            confirm: s.redoRecording,
           ),
         ),
     ]);

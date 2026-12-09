@@ -3,6 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import '../data.dart';
+import '../data/account_api.dart';
+import '../data/api_client.dart';
+import '../data/social_api.dart';
 import '../icons.dart';
 import '../state.dart';
 import '../theme.dart';
@@ -42,17 +45,66 @@ class TermsScreen extends StatefulWidget {
 }
 
 class _TermsState extends State<TermsScreen> {
-  static const items = [
-    ('서비스이용약관', '', true),
-    ('개인정보 수집·이용', '', true),
-    ('대화 녹음 및 AI 분석', '대화 기록 및 웹툰 생성에 사용', true),
-    ('카메라', 'QR로 모임에 참여할 때 사용', false),
-    ('사진', '프로필 사진을 고를 때 사용', false),
-    ('알림', '모임 초대·친구 요청 알림', false),
+  // 서버(GET /v1/me/agreements)가 내려 주는 7개 항목으로 문구를 덮어쓴다. 서버가 없어도 같은 항목으로 보인다.
+  List<Agreement> items = const [
+    Agreement('terms', '서비스이용약관', '', true),
+    Agreement('privacy', '개인정보 수집·이용', '', true),
+    Agreement('recording_ai', '대화 녹음 및 AI 분석', '대화 기록 및 웹툰 생성에 사용', true),
+    Agreement('photo_ai', '프로필 사진 AI 참고', '웹툰 캐릭터를 그릴 때 얼굴 참고 이미지로 사용 (그림 AI(OpenAI)로 전송)', true),
+    Agreement('camera', '카메라', 'QR로 모임에 참여할 때 사용', false),
+    Agreement('photo', '사진', '프로필 사진을 고를 때 사용', false),
+    Agreement('notification', '알림', '모임 초대·친구 요청 알림', false),
   ];
-  final checked = List<bool>.filled(6, false);
-  bool get all => checked.every((c) => c);
-  bool get ok => checked[0] && checked[1] && checked[2];
+  final checked = <String, bool>{};
+  bool busy = false;
+  bool _c(int i) => checked[items[i].key] ?? false;
+  bool get all => items.every((a) => checked[a.key] ?? false);
+  bool get ok => items.every((a) => !a.required || (checked[a.key] ?? false));
+
+  @override
+  void initState() {
+    super.initState();
+    if (ApiClient.instance.enabled) _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final r = await AccountApi.agreements();
+      if (!mounted || r.items.isEmpty) return;
+      setState(() {
+        items = r.items;
+        for (final a in r.items) {
+          if (a.agreed) checked[a.key] = true;
+        }
+      });
+    } on ApiException catch (e) {
+      if (mounted) AppScope.of(context).showToast(e.message);
+    }
+  }
+
+  Future<void> _submit(AppState s) async {
+    s.optIn
+      ..clear()
+      ..addAll([for (final k in const ['camera', 'photo', 'notification']) if (checked[k] == true) k]);
+    s.agreed = checked['photo_ai'] == true;
+    if (!ApiClient.instance.enabled) {
+      s.go('profile');
+      return;
+    }
+    setState(() => busy = true);
+    try {
+      final done = await AccountApi.saveAgreements({for (final a in items) a.key: checked[a.key] ?? false});
+      if (done) {
+        s.go('profile');
+      } else {
+        s.showToast('필수 항목에 모두 동의해 주세요.');
+      }
+    } on ApiException catch (e) {
+      s.showToast(e.message);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -65,8 +117,18 @@ class _TermsState extends State<TermsScreen> {
               end: Alignment.bottomCenter,
               colors: [Color(0xFFF4EFFF), Color(0xFFEEF5FF), Color(0xFFFFF8E8)],
               stops: [0, 0.55, 1])),
-      child: Column(children: [
-        SizedBox(height: top + 68, child: Center(child: Padding(padding: EdgeInsets.only(top: top), child: Text('약관동의', style: noto(17, w: FontWeight.w700, color: _ink))))),
+      child: Stack(children: [
+        Positioned(
+            right: -60,
+            top: -30,
+            child: Container(
+                width: 300,
+                height: 300,
+                decoration: const BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: RadialGradient(colors: [Color(0x66FFF0B8), Color(0x00FFF0B8)])))),
+        Column(children: [
+        SizedBox(height: top + 68, child: Center(child: Padding(padding: EdgeInsets.only(top: top), child: Text('약관동의', style: noto(17, w: FontWeight.w800, color: _ink))))),
         Expanded(
           child: Scroll(top: 12, bottom: 28, [
             Text('거의 다 왔어요', style: noto(12, w: FontWeight.w800, color: _vi, ls: 0.96)),
@@ -78,8 +140,8 @@ class _TermsState extends State<TermsScreen> {
             Tap(
               onTap: () => setState(() {
                 final v = !all;
-                for (var i = 0; i < 6; i++) {
-                  checked[i] = v;
+                for (final a in items) {
+                  checked[a.key] = v;
                 }
               }),
               child: Container(
@@ -108,23 +170,23 @@ class _TermsState extends State<TermsScreen> {
                 for (var i = 0; i < items.length; i++) ...[
                   if (i > 0) const Divider(height: 1, color: Color(0xFFE6E2EE)),
                   Tap(
-                    onTap: () => setState(() => checked[i] = !checked[i]),
+                    onTap: () => setState(() => checked[items[i].key] = !_c(i)),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(vertical: 13),
                       child: Row(children: [
-                        CheckControl(checked[i], size: 26, radius: 9, borderColor: const Color(0xFFD8C5F2)),
+                        CheckControl(_c(i), size: 26, radius: 9, borderColor: const Color(0xFFD8C5F2)),
                         const SizedBox(width: 14),
                         Expanded(
                             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                           Text.rich(TextSpan(children: [
                             TextSpan(
-                                text: items[i].$3 ? '[ 필수 ] ' : '[ 선택 ] ',
-                                style: noto(14, w: FontWeight.w800, color: items[i].$3 ? C.purpleDark : const Color(0xFF8A8192))),
-                            TextSpan(text: items[i].$1, style: noto(14, color: C.ink)),
+                                text: items[i].required ? '[ 필수 ] ' : '[ 선택 ] ',
+                                style: noto(14, w: FontWeight.w800, color: items[i].required ? C.purpleDark : const Color(0xFF8A8192))),
+                            TextSpan(text: items[i].label, style: noto(14, color: C.ink)),
                           ])),
-                          if (items[i].$2.isNotEmpty) ...[
+                          if (items[i].description.isNotEmpty) ...[
                             const SizedBox(height: 3),
-                            Text(items[i].$2, style: noto(10, color: const Color(0xFF8A8192))),
+                            Text(items[i].description, style: noto(10, color: const Color(0xFF8A8192))),
                           ],
                         ])),
                         Container(
@@ -140,26 +202,20 @@ class _TermsState extends State<TermsScreen> {
             ),
             const SizedBox(height: 22),
             Tap(
-              onTap: ok
-                  ? () {
-                      s.optIn
-                        ..clear()
-                        ..addAll([if (checked[3]) 'camera', if (checked[4]) 'photo', if (checked[5]) 'notification']);
-                      s.go('profile');
-                    }
-                  : null,
+              onTap: ok && !busy ? () => _submit(s) : null,
               child: Container(
                 height: 58,
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
-                    gradient: ok ? _btnGrad() : null,
-                    color: ok ? null : const Color(0xFFDAD0E8),
+                    gradient: ok && !busy ? _btnGrad() : null,
+                    color: ok && !busy ? null : const Color(0xFFDAD0E8),
                     borderRadius: BorderRadius.circular(20)),
                 child: Text('동의하고 계속', style: noto(15, w: FontWeight.w800, color: Colors.white)),
               ),
             ),
           ]),
         ),
+        ]),
       ]),
     );
   }
@@ -220,18 +276,50 @@ class QrInviteScreen extends StatefulWidget {
 
 class _QrInviteState extends State<QrInviteScreen> {
   int left = 600;
-  Timer? t;
+  Timer? t, poll;
+  String? payload; // 서버가 발급한 join_url (서버 모드)
+  DateTime? expiresAt;
+
+  /// 서버에서 초대 코드를 받는다. 새로 받으면 예전 코드는 바로 만료된다.
+  Future<void> _issue() async {
+    final s = AppScope.of(context);
+    try {
+      final c = await SocialApi.createInviteCode(s.qrGroupId);
+      if (!mounted) return;
+      setState(() {
+        payload = c.joinUrl;
+        expiresAt = c.expiresAt;
+        left = c.expiresAt.difference(DateTime.now()).inSeconds.clamp(0, 600);
+      });
+    } on ApiException catch (e) {
+      s.showToast(e.message);
+    }
+  }
+
   @override
   void initState() {
     super.initState();
     t = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (left > 0) setState(() => left--);
+      final e = expiresAt;
+      if (e != null) {
+        final r = e.difference(DateTime.now()).inSeconds.clamp(0, 600);
+        if (r != left) setState(() => left = r);
+      } else if (left > 0 && !AppScope.of(context).online) {
+        setState(() => left--);
+      }
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final s = AppScope.of(context);
+      if (!s.online) return;
+      _issue();
+      poll = Timer.periodic(const Duration(seconds: 4), (_) => s.refreshGroup(s.qrGroupId)); // 참여 현황
     });
   }
 
   @override
   void dispose() {
     t?.cancel();
+    poll?.cancel();
     super.dispose();
   }
 
@@ -239,13 +327,17 @@ class _QrInviteState extends State<QrInviteScreen> {
   Widget build(BuildContext context) {
     final s = AppScope.of(context);
     final mm = (left ~/ 60).toString().padLeft(2, '0'), ss = (left % 60).toString().padLeft(2, '0');
-    final joined = 1 + s.groupFriends.length;
+    final joinedIds = s.online ? s.joinedOf(s.qrGroupId) : s.groupFriends;
+    final joined = 1 + joinedIds.length;
+    final qrGroup = s.online ? s.homeGroups.where((g) => g.id == s.qrGroupId).toList() : <GroupSummary>[];
     return Container(
       decoration: const BoxDecoration(
           gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0xFFD5C9FF), Color(0xFFE4DAFF), Color(0xFFF3EAFF)])),
       child: Stack(children: [
-        for (final p in const [Offset(-30, 520), Offset(300, 420), Offset(180, 690)])
-          Positioned(left: p.dx, top: p.dy, child: Container(width: 150, height: 90, decoration: BoxDecoration(color: Colors.white.withOpacity(0.35), borderRadius: BorderRadius.circular(60)))),
+        Positioned(left: 0, right: 0, bottom: 0, child: Opacity(opacity: 0.9, child: Image.asset(asset('generation-loading/front-clouds.png'), fit: BoxFit.fitWidth))),
+        Positioned(left: -30, right: -30, top: 330, child: Opacity(opacity: 0.45, child: Image.asset(asset('generation-loading/edge-clouds.png'), fit: BoxFit.fitWidth))),
+        for (final p in const [(30.0, 96.0, 22.0), (352.0, 118.0, 12.0), (-4.0, 262.0, 26.0), (366.0, 372.0, 14.0), (8.0, 440.0, 14.0), (372.0, 560.0, 12.0)])
+          Positioned(left: p.$1, top: p.$2, child: Ico('spark', size: p.$3, color: const Color(0xFFFFF0A8), fill: const Color(0xFFFFF0A8))),
         Column(children: [
           Header('모임 초대', transparent: true, onBack: () => s.go('createGroup')),
           Expanded(
@@ -258,7 +350,7 @@ class _QrInviteState extends State<QrInviteScreen> {
                       color: const Color(0xFFFFF4B3),
                       borderRadius: BorderRadius.circular(999),
                       boxShadow: [BoxShadow(color: const Color(0xFF6A56A0).withOpacity(0.15), blurRadius: 14, offset: const Offset(0, 6))]),
-                  child: Text(s.groupName.trim().isEmpty ? '새로운 모임' : s.groupName.trim(), style: noto(15, w: FontWeight.w800, color: C.purpleDark)),
+                  child: Text(s.online ? (qrGroup.isEmpty ? '모임' : qrGroup.first.name) : (s.groupName.trim().isEmpty ? '새로운 모임' : s.groupName.trim()), style: noto(15, w: FontWeight.w800, color: const Color(0xFF7253A6))),
                 ),
               ),
               const SizedBox(height: 18),
@@ -275,12 +367,14 @@ class _QrInviteState extends State<QrInviteScreen> {
                       borderRadius: BorderRadius.circular(34),
                       boxShadow: [BoxShadow(color: const Color(0xFF4D3A7A).withOpacity(0.18), blurRadius: 30, offset: const Offset(0, 14))]),
                   child: Column(children: [
-                    QrImageView(data: qrInvitePayload(s), size: 152, padding: EdgeInsets.zero, eyeStyle: const QrEyeStyle(eyeShape: QrEyeShape.square, color: Color(0xFF2D2A3C)), dataModuleStyle: const QrDataModuleStyle(dataModuleShape: QrDataModuleShape.square, color: Color(0xFF2D2A3C))),
+                    QrImageView(data: s.online ? (payload ?? 'episo://join') : qrInvitePayload(s), size: 168, padding: EdgeInsets.zero, eyeStyle: const QrEyeStyle(eyeShape: QrEyeShape.square, color: Color(0xFF2D2A3C)), dataModuleStyle: const QrDataModuleStyle(dataModuleShape: QrDataModuleShape.square, color: Color(0xFF2D2A3C))),
                     const SizedBox(height: 20),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
                       decoration: BoxDecoration(borderRadius: BorderRadius.circular(999), border: Border.all(color: C.purpleDark)),
-                      child: Text('QR 유효시간  $mm:$ss', style: noto(12, color: C.purpleDark)),
+                      child: Tap(
+                      onTap: s.online && left == 0 ? _issue : null,
+                      child: Text(s.online && left == 0 ? 'QR 다시 받기' : 'QR 유효시간  $mm:$ss', style: noto(12, color: C.purpleDark))),
                     ),
                   ]),
                 ),
@@ -301,12 +395,16 @@ class _QrInviteState extends State<QrInviteScreen> {
                     for (var i = 0; i < 4; i++)
                       Column(children: [
                         i < joined
-                            ? Avatar(i == 0 ? s.displayName : s.nick(allFriends.firstWhere((f) => f.id == s.groupFriends[i - 1])), size: 54, image: i == 0 ? s.profilePhoto : null)
-                            : Container(
-                                width: 54,
-                                height: 54,
-                                decoration: BoxDecoration(shape: BoxShape.circle, color: const Color(0xFFF3ECFF), border: Border.all(color: const Color(0xFFC3A9EA))),
-                                child: const Center(child: Ico('plus', size: 22, color: Color(0xFF9B7BD3)))),
+                            ? Container(
+                                decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: const Color(0xFFC3A9EA))),
+                                child: Avatar(i == 0 ? s.displayName : s.nick(s.friendById(joinedIds[i - 1])), size: 54, border: false, image: i == 0 ? s.profilePhoto : null, photoUrl: i == 0 ? null : s.friendById(joinedIds[i - 1]).photoUrl))
+                            : CustomPaint(
+                                painter: _DashedCirclePainter(const Color(0xFFC3A9EA)),
+                                child: Container(
+                                    width: 54,
+                                    height: 54,
+                                    decoration: const BoxDecoration(shape: BoxShape.circle, color: Color(0xFFF3ECFF)),
+                                    child: const Center(child: Ico('plus', size: 26, color: Color(0xFF9B7BD3))))),
                         const SizedBox(height: 4),
                         Text(i == 0 ? '나' : (i < joined ? '참여중' : '참여대기'), style: noto(10, color: const Color(0xFF8A8192))),
                       ]),
@@ -315,6 +413,10 @@ class _QrInviteState extends State<QrInviteScreen> {
               ),
               const SizedBox(height: 18),
               purpleButton('모임방 들어가기', () {
+                if (s.online) {
+                  s.openGroup(s.qrGroupId);
+                  return;
+                }
                 s.groupMade = true;
                 s.openGroup('created');
               }),
@@ -324,6 +426,27 @@ class _QrInviteState extends State<QrInviteScreen> {
       ]),
     );
   }
+}
+
+class _DashedCirclePainter extends CustomPainter {
+  final Color color;
+  _DashedCirclePainter(this.color);
+  @override
+  void paint(Canvas c, Size s) {
+    final p = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.2;
+    final r = (s.width < s.height ? s.width : s.height) / 2 - 0.6;
+    const n = 26;
+    for (var i = 0; i < n; i++) {
+      final a = i * 6.2831853 / n;
+      c.drawArc(Rect.fromCircle(center: Offset(s.width / 2, s.height / 2), radius: r), a, 6.2831853 / n * 0.55, false, p);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_) => false;
 }
 
 // ───────────────── QR로 모임 참여 (스캔)
@@ -345,11 +468,60 @@ class _QrScanState extends State<QrScanScreen> with SingleTickerProviderStateMix
     final s = AppScope.of(context);
     if (isEpisoInvite(v)) {
       handled = true;
-      s.showToast('QR로 모임에 참여했어요'); // TODO(백엔드): 초대 코드로 모임 참여 API 호출
+      if (s.online) {
+        _joinWithServer(s, v);
+        return;
+      }
+      s.showToast('QR로 모임에 참여했어요');
       s.go('home');
     } else if (DateTime.now().difference(_lastWarn).inSeconds >= 3) {
       _lastWarn = DateTime.now();
       s.showToast('EPISO 모임 QR 코드가 아니에요');
+    }
+  }
+
+  /// QR 에 든 주소(`episo://join?group=…&code=…`)의 code 로 미리 보기 → 확인 → 참여
+  Future<void> _joinWithServer(AppState s, String url) async {
+    final code = Uri.tryParse(url)?.queryParameters['code'];
+    if (code == null || code.isEmpty) {
+      handled = false;
+      s.showToast('EPISO 모임 QR 코드가 아니에요');
+      return;
+    }
+    try {
+      final p = await SocialApi.previewInvite(code);
+      if (!mounted) return;
+      if (p.alreadyMember) {
+        s.showToast('이미 참여 중인 모임이에요');
+        s.go('home');
+        return;
+      }
+      await episoDialog(context,
+          tail: false,
+          title: '\x27${p.groupName}\x27 모임에 참여할까요?',
+          body: '현재 ${p.memberCount}명이 함께하고 있어요.',
+          actions: [
+            dlgBtn(context, '참여하기', () async {
+              Navigator.pop(context);
+              try {
+                await SocialApi.joinByInvite(code);
+                s.showToast('QR로 모임에 참여했어요');
+                await s.loadSocial();
+                s.go('home');
+              } on ApiException catch (e) {
+                s.showToast(e.message);
+                handled = false;
+              }
+            }),
+            dlgBtn(context, '취소', () {
+              Navigator.pop(context);
+              handled = false;
+            }, primary: false),
+          ]);
+      handled = false; // 팝업을 그냥 닫은 경우에도 다시 스캔할 수 있게
+    } on ApiException catch (e) {
+      s.showToast(e.message); // 만료됐거나 없는 코드 등
+      handled = false;
     }
   }
 
@@ -366,7 +538,7 @@ class _QrScanState extends State<QrScanScreen> with SingleTickerProviderStateMix
     return Container(
       color: const Color(0xFF262338),
       child: Column(children: [
-        Header('QR로 모임 참여', transparent: true, titleColor: Colors.white, iconColor: Colors.white, onBack: () => s.go('groupList')),
+        Header('QR로 모임 참여', transparent: true, titleColor: Colors.white, iconColor: Colors.white, onBack: () => s.go('home')),
         const SizedBox(height: 40),
         Text('모임장의 QR 코드를\n스캔해 모임에 참여해 주세요', textAlign: TextAlign.center, style: noto(20, color: Colors.white, height: 1.6)),
         const Spacer(),
@@ -380,11 +552,12 @@ class _QrScanState extends State<QrScanScreen> with SingleTickerProviderStateMix
                     borderRadius: BorderRadius.circular(22),
                     child: MobileScanner(
                       onDetect: _onDetect,
-                      errorBuilder: (c, e) => Center(
-                          child: Padding(
-                              padding: const EdgeInsets.all(24),
-                              child: Text('카메라를 사용할 수 없어요.\n카메라 권한을 확인해 주세요.',
-                                  textAlign: TextAlign.center, style: noto(12, color: Colors.white70, height: 1.6)))),
+                      errorBuilder: (c, e) => Stack(alignment: Alignment.center, children: [
+                        Opacity(opacity: 0.2, child: const QrGlyph(size: 120, color: Colors.white)),
+                        Positioned(
+                            bottom: 14,
+                            child: Text('카메라를 사용할 수 없어요', style: noto(10, color: Colors.white54))),
+                      ]),
                     ))),
             AnimatedBuilder(
                 animation: ac,
@@ -412,6 +585,19 @@ class _CornerPainter extends CustomPainter {
       ..strokeCap = StrokeCap.round;
     const l = 36.0, r = 4.0;
     final w = s.width, h = s.height;
+    final glow = Paint()
+      ..color = color.withOpacity(0.7)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 9
+      ..strokeCap = StrokeCap.round
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 7);
+    c.drawPath(
+        Path()
+          ..moveTo(r, l)..lineTo(r, r)..lineTo(l, r)
+          ..moveTo(s.width - l, r)..lineTo(s.width - r, r)..lineTo(s.width - r, l)
+          ..moveTo(r, s.height - l)..lineTo(r, s.height - r)..lineTo(l, s.height - r)
+          ..moveTo(s.width - l, s.height - r)..lineTo(s.width - r, s.height - r)..lineTo(s.width - r, s.height - l),
+        glow);
     c.drawPath(Path()..moveTo(r, l)..lineTo(r, r)..lineTo(l, r), p);
     c.drawPath(Path()..moveTo(w - l, r)..lineTo(w - r, r)..lineTo(w - r, l), p);
     c.drawPath(Path()..moveTo(r, h - l)..lineTo(r, h - r)..lineTo(l, h - r), p);
@@ -433,9 +619,10 @@ void showInviteFriends(BuildContext context, AppState s) {
     builder: (c) => StatefulBuilder(builder: (c, setS) {
       final list = s.visibleFriends.where((f) => q.isEmpty || s.nick(f).contains(q) || f.handle.contains(q)).toList();
       return Container(
-        padding: EdgeInsets.fromLTRB(22, 24, 22, 22 + MediaQuery.of(c).viewInsets.bottom),
-        decoration: const BoxDecoration(color: Color(0xFFFFFFFF), borderRadius: BorderRadius.vertical(top: Radius.circular(32))),
+        padding: EdgeInsets.fromLTRB(22, 14, 22, 22 + MediaQuery.of(c).viewInsets.bottom),
+        decoration: const BoxDecoration(color: Color(0xFFF4EDFD), borderRadius: BorderRadius.vertical(top: Radius.circular(32))),
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Center(child: Container(width: 48, height: 5, margin: const EdgeInsets.only(bottom: 18), decoration: BoxDecoration(color: const Color(0xFFD8CBEF), borderRadius: BorderRadius.circular(9)))),
           Row(children: [
             Expanded(child: Text('친구 초대하기', style: noto(22, w: FontWeight.w800, color: _ink))),
             Tap(
@@ -487,7 +674,7 @@ void showInviteFriends(BuildContext context, AppState s) {
                     padding: const EdgeInsets.fromLTRB(14, 12, 16, 12),
                     decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(26), border: Border.all(color: const Color(0xFFE6DFF3))),
                     child: Row(children: [
-                      Avatar(s.nick(f), color: f.color, size: 50),
+                      Avatar(s.nick(f), color: f.color, photoUrl: f.photoUrl, size: 50),
                       const SizedBox(width: 14),
                       Expanded(
                           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -516,29 +703,42 @@ class CreateGroupScreen2 extends StatelessWidget {
     final s = AppScope.of(context);
     final ready = s.groupName.trim().isNotEmpty && s.groupFriends.isNotEmpty;
     return Column(children: [
-      Header('새 모임 만들기', onBack: () => s.go(s.createGroupReturnScreen)),
+      Header('새 모임 만들기', transparent: true, titleColor: _ink, onBack: () => s.go(s.createGroupReturnScreen)),
       Expanded(
         child: Scroll(top: 20, bottom: 30, [
           Padding(
-            padding: const EdgeInsets.only(top: 18, bottom: 22),
+            padding: const EdgeInsets.only(top: 34, bottom: 34),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('어떤 모임인가요?', style: noto(29, w: FontWeight.w700, height: 1.32, ls: -1.16, color: _ink)),
+              Text('어떤 모임인가요?', style: noto(29, height: 1.32, ls: -1.16, color: _ink)),
               const SizedBox(height: 12),
               Text('모임은 앞으로의 에피소드가 차곡차곡 담길 한 권의 책이 돼요.', style: noto(13, color: C.muted, height: 1.65)),
             ]),
           ),
           _NameField(),
           Padding(
-              padding: const EdgeInsets.fromLTRB(3, 24, 3, 12),
+              padding: const EdgeInsets.fromLTRB(3, 30, 3, 14),
               child: Text('모임 참여 방법', style: noto(15, w: FontWeight.w800, color: _ink))),
           Tap(
-            onTap: () {
+            onTap: () async {
               if (s.groupName.trim().isEmpty) {
                 s.showToast('모임 이름을 먼저 입력해 주세요');
                 return;
               }
               if (_nameTaken(s)) {
                 _showNameTaken(context, s.groupName.trim());
+                return;
+              }
+              if (s.online) {
+                if (s.groupFriends.isEmpty) {
+                  s.showToast('QR 초대를 쓰려면 먼저 친구를 한 명 이상 골라 주세요');
+                  return;
+                }
+                final id = await s.createServerGroup();
+                if (id == null) return;
+                s.qrGroupId = id;
+                s.groupName = '';
+                s.groupFriends = [];
+                s.go('qrInvite');
                 return;
               }
               s.groupMade = true;
@@ -562,9 +762,9 @@ class CreateGroupScreen2 extends StatelessWidget {
                 const SizedBox(width: 18),
                 Expanded(
                     child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                  Text('QR 코드로\n함께해요', textAlign: TextAlign.center, style: noto(19, w: FontWeight.w800, height: 1.3, color: C.ink)),
-                  const SizedBox(height: 12),
-                  Text('모임을 만들고\n누구나 함께 할 수 있어요', textAlign: TextAlign.center, style: noto(10, color: C.muted, height: 1.5)),
+                  Text('QR 코드로\n함께해요', textAlign: TextAlign.center, style: noto(22, w: FontWeight.w800, height: 1.3, color: const Color(0xFF2D2640))),
+                  const SizedBox(height: 14),
+                  Text('모임을 만들고\n누구나 함께 할 수 있어요', textAlign: TextAlign.center, style: noto(11, color: C.muted, height: 1.5)),
                 ])),
               ]),
             ),
@@ -580,11 +780,25 @@ class CreateGroupScreen2 extends StatelessWidget {
                   border: Border.all(color: const Color(0xFFD9C6F0)),
                   boxShadow: [BoxShadow(color: const Color(0xFF533E71).withOpacity(0.1), blurRadius: 20, offset: const Offset(0, 8))]),
               child: Row(children: [
-                Container(
-                    width: 52,
-                    height: 52,
-                    decoration: BoxDecoration(color: const Color(0xFFFFF4B3), borderRadius: BorderRadius.circular(18)),
-                    child: const Center(child: Ico('users', size: 22, color: Color(0xFF7253A6)))),
+                SizedBox(
+                  width: 56,
+                  height: 56,
+                  child: Stack(clipBehavior: Clip.none, children: [
+                    Container(
+                        width: 52,
+                        height: 52,
+                        decoration: BoxDecoration(color: const Color(0xFFFFF4B3), borderRadius: BorderRadius.circular(18)),
+                        child: const Center(child: Ico('users', size: 22, color: Color(0xFF7253A6)))),
+                    Positioned(
+                        right: 0,
+                        bottom: 0,
+                        child: Container(
+                            width: 20,
+                            height: 20,
+                            decoration: BoxDecoration(color: const Color(0xFFA886DC), shape: BoxShape.circle, border: Border.all(color: Colors.white, width: 2)),
+                            child: const Center(child: Ico('camera', size: 10, color: Colors.white)))),
+                  ]),
+                ),
                 const SizedBox(width: 14),
                 Expanded(
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -641,7 +855,37 @@ class _NameFieldState extends State<_NameField> {
   @override
   Widget build(BuildContext context) {
     final s = AppScope.of(context);
-    return FieldLabel('모임 이름', controller: c, hint: '예: 금요일 저녁 클럽', maxLength: 16, onChanged: (v) => s.update(() => s.groupName = v));
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Padding(
+          padding: const EdgeInsets.fromLTRB(3, 0, 0, 12),
+          child: Text('모임 이름', style: noto(13, w: FontWeight.w800, color: const Color(0xFF4C3C5A)))),
+      Container(
+        height: 56,
+        padding: const EdgeInsets.fromLTRB(24, 0, 20, 0),
+        decoration: BoxDecoration(
+            color: Colors.white.withOpacity(0.9),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: const Color(0xFFD9CCF0)),
+            boxShadow: [BoxShadow(color: const Color(0xFF533E71).withOpacity(0.07), blurRadius: 14, offset: const Offset(0, 5))]),
+        child: Row(children: [
+          Expanded(
+              child: TextField(
+            controller: c,
+            maxLength: 16,
+            onChanged: (v) => s.update(() => s.groupName = v),
+            style: noto(14),
+            cursorColor: C.purple,
+            decoration: InputDecoration(
+                border: InputBorder.none,
+                isCollapsed: true,
+                counterText: '',
+                hintText: '예: 금요일 저녁 클럽',
+                hintStyle: noto(14, w: FontWeight.w800, color: const Color(0xFFB4AEBA))),
+          )),
+          Text('${s.groupName.length}/16', style: noto(11, color: const Color(0xFF9A93A3))),
+        ]),
+      ),
+    ]);
   }
 }
 
@@ -665,12 +909,12 @@ void showMemberSheet(BuildContext context, AppState s, GroupSummary g) {
         child: StatefulBuilder(builder: (c, setS) {
       final ids = s.membersOf(g.id);
       final mine = s.visibleFriends.map((f) => f.id).toSet();
-      Widget row(String name, String handle, Color color, {ImageProvider? image, Widget? trailing}) => Container(
+      Widget row(String name, String handle, Color color, {ImageProvider? image, String? photoUrl, Widget? trailing}) => Container(
             margin: const EdgeInsets.only(bottom: 10),
             padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
             decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(26), border: Border.all(color: const Color(0xFFE6DFF3)), boxShadow: [BoxShadow(color: const Color(0xFF533E71).withOpacity(0.06), blurRadius: 18, offset: const Offset(0, 8))]),
             child: Row(children: [
-              Avatar(name, color: color, image: image, size: 52),
+              Avatar(name.replaceAll(' (나)', ''), color: color, image: image, photoUrl: photoUrl, size: 52),
               const SizedBox(width: 14),
               Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -684,51 +928,55 @@ void showMemberSheet(BuildContext context, AppState s, GroupSummary g) {
         width: 310,
         height: double.infinity,
         padding: EdgeInsets.fromLTRB(20, MediaQuery.of(c).padding.top + 28, 20, 24),
-        decoration: const BoxDecoration(color: Color(0xFFF8F5FF), borderRadius: BorderRadius.horizontal(left: Radius.circular(32))),
+        decoration: const BoxDecoration(color: Color(0xFFF3ECFD), borderRadius: BorderRadius.horizontal(left: Radius.circular(32))),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           const SizedBox(height: 16),
-          Text('모임원 ${ids.length + 1}명', style: noto(22, w: FontWeight.w800, color: _ink)),
+          Text.rich(TextSpan(children: [
+            TextSpan(text: '모임원  ', style: noto(20, w: FontWeight.w800, color: Colors.black)),
+            TextSpan(text: '${ids.length + 1}명', style: noto(20, w: FontWeight.w800, color: C.purpleDark)),
+          ])),
           const SizedBox(height: 14),
           Expanded(
             child: ListView(shrinkWrap: true, children: [
               row('${s.displayName} (나)', '@me', const Color(0xFFDDCCFA), image: s.profilePhoto),
               for (final id in ids)
                 Builder(builder: (_) {
-                  final f = allFriends.firstWhere((x) => x.id == id);
+                  final f = s.friendById(id);
                   final isFriend = mine.contains(id);
-                  return row(s.nick(f), f.handle, f.color,
-                      trailing: isFriend
-                          ? null
-                          : Tap(
-                              onTap: () {
-                                s.showToast('${f.name}님에게 친구 요청을 보냈어요');
-                                Navigator.pop(c);
-                              },
-                              child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                                  decoration: BoxDecoration(color: const Color(0xFFE7DDF8), borderRadius: BorderRadius.circular(999)),
-                                  child: Text('+ 친구 추가', style: noto(12, w: FontWeight.w800, color: C.purpleDark)))));
+                  return row(s.nick(f), f.handle, f.color, photoUrl: f.photoUrl,
+                      trailing: Tap(
+                          onTap: () {
+                            if (isFriend) {
+                              s.showToast('이미 친구예요');
+                              return;
+                            }
+                            Navigator.pop(c);
+                            if (s.online) {
+                              s.serverDo(() => SocialApi.sendRequest(f.id), ok: '${f.name}님에게 친구 요청을 보냈어요', reload: false);
+                              return;
+                            }
+                            s.showToast('${f.name}님에게 친구 요청을 보냈어요');
+                          },
+                          child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                              decoration: BoxDecoration(color: const Color(0xFFE7DDF8), borderRadius: BorderRadius.circular(999)),
+                              child: Text('+ 친구 추가', style: noto(11, w: FontWeight.w800, color: C.purpleDark)))));
                 }),
-              const SizedBox(height: 4),
+              const Padding(padding: EdgeInsets.fromLTRB(4, 8, 4, 18), child: Divider(height: 1, color: Color(0xFFD8CCEC))),
               Tap(
                 onTap: () {
                   Navigator.pop(c);
                   s.groupName = g.name;
+                  s.qrGroupId = g.id;
                   s.go('qrInvite');
                 },
                 child: Container(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-                  decoration: BoxDecoration(color: const Color(0xFFFFF6C6), borderRadius: BorderRadius.circular(24), border: Border.all(color: const Color(0xFFE9DDA6))),
-                  child: Row(children: [
-                    Container(width: 46, height: 46, decoration: BoxDecoration(color: const Color(0xFFECE3FA), borderRadius: BorderRadius.circular(16)), child: const Center(child: Ico('qr', size: 28, color: Color(0xFF9B7BD3)))),
-                    const SizedBox(width: 14),
-                    Expanded(
-                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Text('QR로 모임원 초대', style: noto(14, w: FontWeight.w800, color: _ink)),
-                      const SizedBox(height: 3),
-                      Text('QR 코드를 보여주고 친구를 초대해요', style: noto(10, color: C.muted)),
-                    ])),
-                    const Ico('chevron', size: 18, color: C.purpleDark),
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  decoration: BoxDecoration(color: const Color(0xFFFFF8C8), borderRadius: BorderRadius.circular(20), boxShadow: [BoxShadow(color: const Color(0xFF533E71).withOpacity(0.08), blurRadius: 16, offset: const Offset(0, 8))]),
+                  child: Column(children: [
+                    Container(width: 46, height: 46, decoration: BoxDecoration(color: const Color(0xFFECE3FA), borderRadius: BorderRadius.circular(12)), child: const Center(child: Ico('qr', size: 34, color: Color(0xFF9B7BD3), stroke: 2.4))),
+                    const SizedBox(height: 8),
+                    Text('QR로 모임원 초대', style: noto(14, w: FontWeight.w800, color: _ink)),
                   ]),
                 ),
               ),
@@ -812,7 +1060,7 @@ class AiErrorView extends StatelessWidget {
                 width: double.infinity,
                 padding: const EdgeInsets.all(20),
                 decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(22)),
-                child: Text('자동으로 한 번 더 그려봤지만 완성하지 못했어요. 잠시 뒤 다시 만들어주세요. 고른 장면과 그림체는 그대로 남아 있어요',
+                child: Text(s.online && s.aiMessage.isNotEmpty ? s.aiMessage : '자동으로 한 번 더 그려봤지만 완성하지 못했어요. 잠시 뒤 다시 만들어주세요. 고른 장면과 그림체는 그대로 남아 있어요',
                     style: noto(13, color: const Color(0xFF594178), height: 1.55)),
               ),
               const SizedBox(height: 14),
@@ -822,6 +1070,14 @@ class AiErrorView extends StatelessWidget {
               const SizedBox(height: 10),
               _white('다른 장면 고르기', () => s.go('scenes')),
             ] else ...[
+              if (s.online && s.aiMessage.isNotEmpty)
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.all(18),
+                  decoration: BoxDecoration(color: const Color(0xFFFFF4D3), borderRadius: BorderRadius.circular(22), border: Border.all(color: const Color(0xFFE8C95E))),
+                  child: Text(s.aiMessage, style: noto(13, color: _ink, height: 1.55)),
+                ),
               Padding(padding: const EdgeInsets.only(left: 6, bottom: 10), child: Text('이런 이유일 수 있어요', style: noto(15, w: FontWeight.w800, color: _ink))),
               _reason('말소리가 1분 보다 짧아요', '이번 녹음에서 대화가 48초만 들렸어요', first: true),
               _reason('주변 소리가 커요', '음악이나 소음이 목소리를 덮었어요'),
@@ -844,6 +1100,8 @@ class AiErrorView extends StatelessWidget {
 
 /// QR에 담길 초대 주소.
 /// TODO(백엔드): 초대 코드는 서버에서 발급·검증해야 하므로, 연동 시 이 값을 서버가 내려준 코드로 교체.
-String qrInvitePayload(AppState s) => 'episo://join?group=${s.selectedGroupId}&code=DEMO-INVITE';
+// 초대 코드는 백엔드가 발급한 값으로 바꿔야 한다. (모임 구분도 코드로 한다)
+// 짧을수록 QR 칸이 크고 또렷해서 글자 수를 줄여 둔 임시 값이다.
+String qrInvitePayload(AppState s) => 'episo://join?c=DEMO-INVITE';
 
 bool isEpisoInvite(String v) => v.startsWith('episo://join');

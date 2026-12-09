@@ -3,7 +3,8 @@ import 'package:flutter/material.dart';
 class Friend {
   final String id, name, handle, initials;
   final Color color;
-  const Friend(this.id, this.name, this.handle, this.color, this.initials);
+  final String? photoUrl; // 서버의 /v1/users/{id}/photo 경로 (토큰 헤더 필요)
+  const Friend(this.id, this.name, this.handle, this.color, this.initials, {this.photoUrl});
 }
 
 const friends = [
@@ -25,7 +26,8 @@ class Episode {
   final int no;
   final String title, date;
   final Color accent;
-  const Episode(this.no, this.title, this.date, this.accent);
+  final String? id; // 서버 회차 id
+  const Episode(this.no, this.title, this.date, this.accent, {this.id});
 }
 
 const baseEpisodes = [
@@ -102,8 +104,10 @@ class GroupSummary {
   final String icon;
   final Color accent;
   final bool hasActivity;
-  const GroupSummary(
-      this.id, this.name, this.members, this.icon, this.accent, this.hasActivity);
+  final List<String> headline; // 서버 모임의 표지 문구
+  final int coverIndex;
+  const GroupSummary(this.id, this.name, this.members, this.icon, this.accent, this.hasActivity,
+      {this.headline = const [], this.coverIndex = 0});
 }
 
 String fmt(int s) =>

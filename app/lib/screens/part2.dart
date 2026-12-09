@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
-import '../data.dart';
 import '../icons.dart';
+import '../state.dart';
 import '../theme.dart';
 import '../widgets.dart';
 import '../dialogs.dart';
@@ -11,10 +11,11 @@ class SelRow extends StatelessWidget {
   final String name, sub;
   final Color color;
   final ImageProvider? image;
+  final String? photoUrl;
   final bool selected;
   final VoidCallback? onTap;
   const SelRow(this.name, this.sub, this.color, this.selected,
-      {super.key, this.image, this.onTap});
+      {super.key, this.image, this.photoUrl, this.onTap});
   @override
   Widget build(BuildContext context) => Tap(
         onTap: onTap,
@@ -33,7 +34,7 @@ class SelRow extends StatelessWidget {
                     offset: const Offset(0, 8))
               ]),
           child: Row(children: [
-            Avatar(name, color: color, image: image),
+            Avatar(name, color: color, image: image, photoUrl: photoUrl),
             const SizedBox(width: 12),
             Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -97,7 +98,7 @@ class CreateGroupScreen extends StatelessWidget {
             ]),
           ),
           for (final f in s.visibleFriends)
-            SelRow(s.nick(f), f.handle, f.color, s.groupFriends.contains(f.id), onTap: () {
+            SelRow(s.nick(f), f.handle, f.color, s.groupFriends.contains(f.id), photoUrl: f.photoUrl, onTap: () {
               s.toggleIn(s.groupFriends, f.id);
               final d = s.duplicateGroup();
               if (d != null) showDuplicateGroup(context, s, d);
@@ -136,339 +137,188 @@ class _GroupNameState extends State<_GroupName> {
 }
 
 // ───────── group room
-Widget _kindIcon(String ic) => Container(
-    width: 42,
-    height: 42,
-    decoration: BoxDecoration(color: const Color(0xFFEEE5FF), borderRadius: BorderRadius.circular(15)),
-    child: Center(child: Ico(ic, size: 20, color: const Color(0xFF7253A6))));
-
 Widget _badge(Widget child, Color bg, Color fg) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
     decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(9)),
     child: DefaultTextStyle(style: noto(9, w: FontWeight.w700, color: fg), child: child));
 
-Widget _sys(String t, String time) => Padding(
-    padding: const EdgeInsets.only(top: 19, bottom: 11),
-    child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-      Container(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-          decoration: BoxDecoration(color: const Color(0xFFEEE8F6), borderRadius: BorderRadius.circular(999)),
-          child: Text(t, style: noto(9, color: const Color(0xFF8A8192)))),
-      const SizedBox(width: 7),
-      Text(time, style: noto(9, color: const Color(0xFFAAA2B0))),
-    ]));
-
-BoxDecoration _actCard() => BoxDecoration(
-    color: Colors.white,
-    borderRadius: BorderRadius.circular(23),
-    border: Border.all(color: const Color(0xFFE5DAF7)),
-    boxShadow: [BoxShadow(color: const Color(0xFF5B447E).withOpacity(0.09), blurRadius: 25, offset: const Offset(0, 10))]);
-
-class GroupScreen extends StatelessWidget {
+class GroupScreen extends StatefulWidget {
   const GroupScreen({super.key});
+  @override
+  State<GroupScreen> createState() => _GroupRoomState();
+}
+
+class _GroupRoomState extends State<GroupScreen> {
+  final ctrl = TextEditingController();
+
+  @override
+  void dispose() {
+    ctrl.dispose();
+    super.dispose();
+  }
+
+  void _send(AppState s) {
+    final t = ctrl.text.trim();
+    if (t.isEmpty) return;
+    ctrl.clear();
+    s.update(() => s.groupMessages.putIfAbsent(s.activeGroup.id, () => []).add(t));
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = AppScope.of(context);
     final g = s.activeGroup;
     final top = topInset(context);
     const vi = Color(0xFF7253A6);
+    final messages = s.groupMessages[g.id] ?? const <String>[];
     return Container(
-      color: const Color(0xFFF7F4FF),
-      child: Stack(children: [
-        Column(children: [
-          Container(
-            height: top + 68,
-            padding: EdgeInsets.fromLTRB(10, top, 10, 0),
-            decoration: BoxDecoration(
-                color: const Color(0xFFF7F4FF).withOpacity(0.96),
-                border: Border(bottom: BorderSide(color: const Color(0xFFD3C3EE).withOpacity(0.65)))),
-            child: Row(children: [
-              IconBtn('back', size: 42, color: C.ink, onTap: () => s.go(s.groupReturnScreen)),
-              Expanded(
-                  child: Padding(
-                padding: const EdgeInsets.only(left: 4),
-                child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(g.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: noto(15, w: FontWeight.w800, color: const Color(0xFF3E3152), height: 1.35)),
-                  Text('멤버 ${g.members + (s.extraMembers[g.id]?.length ?? 0)}명', style: noto(9, color: const Color(0xFF81768E))),
-                ]),
-              )),
-
-              IconBtn('users', size: 38, color: vi, onTap: () => showMemberSheet(context, s, g)),
-              IconBtn('more', size: 38, color: vi, onTap: () => s.showToast('모임 설정은 준비 중이에요')),
+      decoration: const BoxDecoration(
+          gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Color(0xFFA9C2FF), Color(0xFFB5CAFF), Color(0xFFE9E6FF)],
+              stops: [0, 0.45, 1])),
+      child: LayoutBuilder(builder: (context, box) {
+        final k = box.maxWidth / 402; // 시안 가로 폭 기준 배율
+        return Stack(children: [
+          Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: Image.asset(asset('group-scenery.png'), fit: BoxFit.fitWidth)),
+          // 녹음 기록 / 웹툰 기록 카드
+          Positioned(
+            left: 0,
+            right: 0,
+            top: top + 58,
+            height: 170 * k,
+            child: Stack(children: [
+              Positioned.fill(child: Image.asset(asset('group-cards.png'), fit: BoxFit.fill)),
+              Positioned(
+                  left: 19 * k,
+                  top: 24 * k,
+                  width: 175 * k,
+                  height: 120 * k,
+                  child: GestureDetector(behavior: HitTestBehavior.opaque, onTap: () {
+                    if (g.hasActivity) {
+                      s.go('review');
+                    } else {
+                      s.showToast('아직 녹음 기록이 없어요');
+                    }
+                  })),
+              Positioned(
+                  left: 210 * k,
+                  top: 24 * k,
+                  width: 175 * k,
+                  height: 120 * k,
+                  child: GestureDetector(behavior: HitTestBehavior.opaque, onTap: () => s.openArchiveBook(g.id))),
             ]),
           ),
-          Expanded(
-            child: Container(
-              decoration: const BoxDecoration(
-                  gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [Color(0xFFF7F4FF), Color(0xFFF5F1FC)])),
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(18, 17, 18, 148),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                  Padding(
-                    padding: const EdgeInsets.only(top: 3, bottom: 18),
-                    child: Row(children: [
-                      const Expanded(child: Divider(color: Color(0xFFE4DCF0), height: 1)),
-                      Container(
-                          margin: const EdgeInsets.symmetric(horizontal: 10),
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                          decoration: BoxDecoration(color: Colors.white.withOpacity(0.72), borderRadius: BorderRadius.circular(999)),
-                          child: Text('오늘', style: noto(9, w: FontWeight.w700, color: const Color(0xFF948A9E)))),
-                      const Expanded(child: Divider(color: Color(0xFFE4DCF0), height: 1)),
-                    ]),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.only(right: 20, bottom: 25),
-                    child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Container(
-                          width: 34,
-                          height: 34,
-                          decoration: const BoxDecoration(color: Color(0xFFFFF2A8), shape: BoxShape.circle),
-                          child: const Center(child: Ico('spark', size: 18, color: vi))),
-                      const SizedBox(width: 9),
-                      Flexible(
-                        child: Container(
-                          constraints: const BoxConstraints(maxWidth: 285),
-                          padding: const EdgeInsets.fromLTRB(15, 12, 15, 12),
-                          decoration: BoxDecoration(
-                              color: Colors.white,
-                              border: Border.all(color: const Color(0xFFE9E1F3)),
-                              borderRadius: const BorderRadius.only(
-                                  topLeft: Radius.circular(6),
-                                  topRight: Radius.circular(19),
-                                  bottomLeft: Radius.circular(19),
-                                  bottomRight: Radius.circular(19))),
-                          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                            Text('EPISO', style: noto(10, w: FontWeight.w700, color: vi)),
-                            const SizedBox(height: 4),
-                            Text('오늘의 이야기를 웹툰으로 만들어 볼까요?',
-                                style: noto(12, color: const Color(0xFF4D4258), height: 1.55)),
-                          ]),
-                        ),
-                      ),
-                    ]),
-                  ),
-                  if (s.isCreatedGroup) ...[
-                    _sys('모임 초대장을 보냈어요', '방금'),
-                    Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: _actCard(),
-                      child: Row(children: [
-                        _kindIcon('send'),
-                        const SizedBox(width: 10),
-                        Expanded(
-                            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          Text('모임 초대 전송', style: noto(13, w: FontWeight.w700, color: const Color(0xFF443457))),
-                          const SizedBox(height: 3),
-                          Text('${s.invitedGroupFriendNames}에게 초대장을 보냈어요',
-                              style: noto(9, color: const Color(0xFF8B8294))),
-                        ])),
-                        const SizedBox(width: 10),
-                        s.groupAccepted
-                            ? _badge(const Text('수락 완료'), const Color(0xFFEDF8F2), const Color(0xFF4B9A7C))
-                            : _badge(const Text('수락 대기'), const Color(0xFFFFF6D8), const Color(0xFF98752D)),
-                      ]),
-                    ),
-                    if (!s.groupAccepted)
-                      Container(
-                        margin: const EdgeInsets.only(top: 10),
-                        padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
-                        decoration: BoxDecoration(
-                            color: const Color(0xFFFFFDF0),
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(color: const Color(0xFFE9E1F3))),
-                        child: Row(children: [
-                          const Ico('spark', size: 17, color: Color(0xFF8C4FD0)),
-                          const SizedBox(width: 8),
-                          Expanded(
-                              child: Text('프로토타입 데모 · 상대방의 수락을 시뮬레이션할 수 있어요.',
-                                  style: noto(10, color: const Color(0xFF6B5A86), height: 1.5))),
-                          const SizedBox(width: 8),
-                          Tap(
-                              onTap: () {
-                                s.update(() => s.groupAccepted = true);
-                                s.showToast('친구가 모임에 참여했어요');
-                              },
-                              child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                                  decoration: BoxDecoration(color: const Color(0xFFFFF2A8), borderRadius: BorderRadius.circular(999)),
-                                  child: Text('수락 받기', style: noto(11, w: FontWeight.w700, color: const Color(0xFF65552A))))),
-                        ]),
-                      ),
-                  ],
-                  if (g.hasActivity) ...[
-                    _sys('녹음이 완료되었어요', '오후 8:12'),
-                    Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: _actCard(),
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                        Row(children: [
-                          _kindIcon('mic'),
-                          const SizedBox(width: 10),
-                          Expanded(
-                              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                            Text('대화 녹음 완료', style: noto(13, w: FontWeight.w700, color: const Color(0xFF443457))),
-                            const SizedBox(height: 3),
-                            Text('오늘 · ${fmt(s.seconds > 72 ? s.seconds : 72)}',
-                                style: noto(9, color: const Color(0xFF8B8294))),
-                          ])),
-                          _badge(
-                              Row(mainAxisSize: MainAxisSize.min, children: const [
-                                Ico('check', size: 13, color: Color(0xFF4B9A7C)),
-                                SizedBox(width: 3),
-                                Text('완료')
-                              ]),
-                              const Color(0xFFEDF8F2),
-                              const Color(0xFF4B9A7C)),
-                        ]),
-                        Container(
-                          margin: const EdgeInsets.fromLTRB(0, 14, 0, 12),
-                          padding: const EdgeInsets.fromLTRB(12, 11, 12, 11),
-                          decoration: BoxDecoration(color: const Color(0xFFFAF8FD), borderRadius: BorderRadius.circular(13)),
-                          child: Row(children: [
-                            const Ico('users', size: 15, color: Color(0xFF716777)),
-                            const SizedBox(width: 5),
-                            Text('참여 ${s.participants.length + 1}명', style: noto(9, color: const Color(0xFF716777))),
-                            const SizedBox(width: 14),
-                            const Ico('clock', size: 15, color: Color(0xFF716777)),
-                            const SizedBox(width: 5),
-                            Text('오후 8:12', style: noto(9, color: const Color(0xFF716777))),
-                          ]),
-                        ),
-                        Tap(
-                          onTap: () => s.go('review'),
-                          child: Container(
-                            height: 40,
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(color: const Color(0xFFEEE5FF), borderRadius: BorderRadius.circular(12)),
-                            child: Text('녹음 확인하기', style: noto(10, w: FontWeight.w800, color: const Color(0xFF60438F))),
-                          ),
-                        ),
-                      ]),
-                    ),
-                    _sys('웹툰 생성과 에피소드 저장이 완료되었어요', '오후 8:18'),
-                    Container(
-                      padding: const EdgeInsets.all(14),
-                      decoration: _actCard(),
-                      child: Row(children: [
-                        Transform.rotate(
-                          angle: -0.0349,
-                          child: Container(
-                            width: 82,
-                            height: 104,
-                            padding: const EdgeInsets.all(5),
-                            decoration: BoxDecoration(
-                                color: Colors.white,
-                                borderRadius: BorderRadius.circular(13),
-                                border: Border.all(color: const Color(0xFF5B486D), width: 2)),
-                            child: GridView.count(
-                                physics: const NeverScrollableScrollPhysics(),
-                                crossAxisCount: 2,
-                                mainAxisSpacing: 4,
-                                crossAxisSpacing: 4,
-                                padding: EdgeInsets.zero,
-                                children: List.generate(
-                                    4,
-                                    (i) => Container(
-                                        decoration: BoxDecoration(
-                                            borderRadius: BorderRadius.circular(4),
-                                            gradient: LinearGradient(
-                                                begin: const Alignment(-0.7, -1),
-                                                end: const Alignment(0.7, 1),
-                                                colors: i == 1 || i == 2
-                                                    ? const [Color(0xFFEEE5FF), Color(0xFFDFF4ED)]
-                                                    : const [Color(0xFFD9E6FF), Color(0xFFFFF4B5)]))))),
-                          ),
-                        ),
-                        const SizedBox(width: 14),
-                        Expanded(
-                            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          Text('${s.savedNew ? "4화" : "3화"} · 오늘', style: noto(9, w: FontWeight.w800, color: vi)),
-                          const SizedBox(height: 5),
-                          Text(s.savedNew ? '비 오는 날의 우산 작전' : '우산 하나, 마음은 셋',
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: noto(13, w: FontWeight.w700, color: const Color(0xFF443457), height: 1.4)),
-                          const SizedBox(height: 3),
-                          Text(comicStyles[s.selectedStyle].name, style: noto(9, color: const Color(0xFF8B8294))),
-                          const SizedBox(height: 10),
-                          Tap(
-                            onTap: () => s.go('reader'),
-                            child: Container(
-                              height: 31,
-                              padding: const EdgeInsets.symmetric(horizontal: 10),
-                              decoration: BoxDecoration(color: const Color(0xFFFFF2A8), borderRadius: BorderRadius.circular(12)),
-                              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                                Text('웹툰 보기', style: noto(10, w: FontWeight.w800, color: const Color(0xFF60438F))),
-                                const SizedBox(width: 3),
-                                const Ico('chevron', size: 15, color: Color(0xFF60438F)),
-                              ]),
-                            ),
-                          ),
-                        ])),
-                      ]),
-                    ),
-                  ] else if (!s.isCreatedGroup)
-                    Container(
-                      margin: const EdgeInsets.only(top: 40),
-                      padding: const EdgeInsets.fromLTRB(24, 33, 24, 33),
+          if (messages.isNotEmpty)
+            Positioned(
+              left: 18,
+              right: 18,
+              top: top + 58 + 160 * k,
+              bottom: 86,
+              child: ListView(reverse: true, padding: EdgeInsets.zero, children: [
+                for (final m in messages.reversed)
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: Container(
+                      constraints: const BoxConstraints(maxWidth: 260),
+                      margin: const EdgeInsets.only(top: 8),
+                      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
                       decoration: BoxDecoration(
-                          color: Colors.white.withOpacity(0.62),
-                          borderRadius: BorderRadius.circular(24),
-                          border: Border.all(color: const Color(0xFFD5C5EC))),
-                      child: Column(children: [
-                        Container(
-                            width: 54,
-                            height: 54,
-                            margin: const EdgeInsets.only(bottom: 13),
-                            decoration: BoxDecoration(color: const Color(0xFFEEE5FF), borderRadius: BorderRadius.circular(20)),
-                            child: const Center(child: Ico('clock', size: 25, color: vi))),
-                        Text('아직 활동 기록이 없어요', style: noto(13, w: FontWeight.w700, color: const Color(0xFF4A3C59))),
-                        const SizedBox(height: 7),
-                        Text('첫 대화를 기록하면 녹음과 웹툰 활동이 이곳에 차곡차곡 쌓여요.',
-                            textAlign: TextAlign.center,
-                            style: noto(10, color: const Color(0xFF8A8192), height: 1.6)),
-                      ]),
+                          color: Colors.white.withOpacity(0.94),
+                          borderRadius: const BorderRadius.only(
+                              topLeft: Radius.circular(18),
+                              topRight: Radius.circular(6),
+                              bottomLeft: Radius.circular(18),
+                              bottomRight: Radius.circular(18))),
+                      child: Text(m, style: noto(12, color: const Color(0xFF4D4258), height: 1.5)),
                     ),
+                  ),
+              ]),
+            ),
+          Positioned(
+            left: 0,
+            right: 0,
+            top: 0,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(12, top, 10, 0),
+              child: SizedBox(
+                height: 68,
+                child: Row(children: [
+                  IconBtn('back', size: 42, color: vi, onTap: () => s.groupReturnScreen == 'friends'
+                      ? s.navBack(() => s.go('friends')) // 친구 → 모임으로 온 경우: 기록을 되감아 두 화면에 갇히지 않게
+                      : s.go(s.groupReturnScreen)),
+                  const SizedBox(width: 4),
+                  Expanded(
+                      child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(g.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: noto(16, w: FontWeight.w800, color: const Color(0xFF3E3152), height: 1.35)),
+                    Text('멤버 ${g.members + (s.extraMembers[g.id]?.length ?? 0)}명', style: noto(10, color: const Color(0xFF6B607C))),
+                  ])),
+                  IconBtn('users', size: 40, color: const Color(0xFF3E3152), onTap: () => showMemberSheet(context, s, g)),
+                  IconBtn('more', size: 40, color: const Color(0xFF3E3152), onTap: () => s.showToast('모임 설정은 준비 중이에요')),
                 ]),
               ),
             ),
           ),
-        ]),
-        Positioned(
-          left: 18,
-          right: 18,
-          bottom: 18,
-          child: Tap(
-            onTap: () => s.go('participants'),
-            child: Container(
-              height: 54,
-              decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                      begin: Alignment(-0.7, -1), end: Alignment(0.7, 1), colors: [Color(0xFFB396E3), Color(0xFF9875D4)]),
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(color: const Color(0xFFEFE6FF).withOpacity(0.86)),
-                  boxShadow: [
-                    BoxShadow(color: const Color(0xFFA981E2).withOpacity(0.42), blurRadius: 20),
-                    BoxShadow(color: const Color(0xFF664995).withOpacity(0.22), blurRadius: 26, offset: const Offset(0, 12))
-                  ]),
-              child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                const Ico('mic', size: 21, color: Colors.white),
-                const SizedBox(width: 8),
-                Text('새로운 대화 기록하기', style: noto(14, w: FontWeight.w800, color: Colors.white)),
-              ]),
-            ),
+          // 하단 입력줄: 마이크 = 새 대화 녹음
+          Positioned(
+            left: 20,
+            right: 20,
+            bottom: 24,
+            child: Row(children: [
+              Tap(
+                onTap: () => s.go('participants'),
+                child: Container(
+                    width: 48,
+                    height: 48,
+                    decoration: BoxDecoration(color: Colors.white, shape: BoxShape.circle, boxShadow: _barShadow),
+                    child: const Center(child: Ico('mic', size: 25, color: Color(0xFF9875D4)))),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Container(
+                  height: 50,
+                  alignment: Alignment.center,
+                  padding: const EdgeInsets.symmetric(horizontal: 18),
+                  decoration: BoxDecoration(color: Colors.white.withOpacity(0.86), borderRadius: BorderRadius.circular(999), boxShadow: _barShadow),
+                  child: TextField(
+                    controller: ctrl,
+                    onSubmitted: (_) => _send(s),
+                    style: noto(13),
+                    decoration: InputDecoration(
+                        border: InputBorder.none, isCollapsed: true, hintText: '메시지를 입력하세요', hintStyle: noto(13, color: const Color(0xFFA49DAD))),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Tap(
+                onTap: () => _send(s),
+                child: Container(
+                    width: 50,
+                    height: 50,
+                    decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: const LinearGradient(
+                            begin: Alignment(-0.7, -1), end: Alignment(0.7, 1), colors: [Color(0xFFB396E3), Color(0xFF9875D4)]),
+                        boxShadow: _barShadow),
+                    child: const Center(child: Ico('send', size: 23, color: Colors.white))),
+              ),
+            ]),
           ),
-        ),
-      ]),
+        ]);
+      }),
     );
   }
 }
+
+final _barShadow = [BoxShadow(color: const Color(0xFF4F3D7A).withOpacity(0.16), blurRadius: 18, offset: const Offset(0, 8))];
 
 // ───────── participants
 class ParticipantsScreen extends StatelessWidget {
@@ -480,12 +330,12 @@ class ParticipantsScreen extends StatelessWidget {
       Header('참여자 선택', onBack: () => s.go('group')),
       Expanded(
         child: Scroll(top: 20, bottom: 38, [
-          const StepBar(1, 2),
+          const StepBar(1, 3),
           introCopy('이번 대화에는', '누가 함께하나요?', '모임 전체 멤버 중 지금 이 자리에 있는 사람만 선택해 주세요.', compact: true),
           SelRow(s.displayName, '녹음 진행자 · 나', const Color(0xFFDDCCFA), true, image: s.profilePhoto),
-          for (final f in s.visibleFriends)
+          for (final f in (s.online ? s.joinedOf(s.selectedGroupId).map(s.friendById).toList() : s.visibleFriends))
             SelRow(s.nick(f), s.participants.contains(f.id) ? '이번 대화에 참여' : '참여하지 않음', f.color,
-                s.participants.contains(f.id),
+                s.participants.contains(f.id), photoUrl: f.photoUrl,
                 onTap: () => s.toggleIn(s.participants, f.id)),
           const SizedBox(height: 14),
           Btn('${s.participants.length + 1}명 선택 완료',
@@ -533,7 +383,7 @@ class ConsentScreen extends StatelessWidget {
                 done ? C.green : const Color(0xFF8B8490)),
           ]),
         );
-    final ps = s.participants.map((id) => allFriends.firstWhere((x) => x.id == id)).toList();
+    final ps = s.participants.map((id) => s.friendById(id)).toList();
     return Column(children: [
       Header('녹음 동의', onBack: () => s.go('participants')),
       Expanded(
@@ -687,7 +537,8 @@ class DurationScreen extends StatelessWidget {
             padding: const EdgeInsets.only(top: 4, bottom: 28),
             child: Row(children: [opt(300, '짧고 선명한 순간'), const SizedBox(width: 13), opt(600, '여유로운 긴 이야기')]),
           ),
-          Btn('${s.durationLimit ~/ 60}분 녹음 준비하기', onTap: () {
+          Btn('${s.durationLimit ~/ 60}분 녹음 준비하기', onTap: () async {
+            if (!await s.createRecordingSession() || !await s.setRecordingDuration()) return;
             s.seconds = 0;
             s.recordState = 'ready';
             s.go('recording');
