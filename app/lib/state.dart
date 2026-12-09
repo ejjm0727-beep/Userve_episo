@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show File;
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:path_provider/path_provider.dart';
@@ -511,6 +512,18 @@ class AppState extends ChangeNotifier {
   String? recordedPath;
   bool _micOn = false; // 이번 녹음에서 마이크를 실제로 켰는지
   bool uploading = false;
+  bool uploadFailed = false; // 업로드 실패: 녹음 확인 화면에서 "다시 올리기"
+
+  /// 폰에 남은 녹음 파일 지우기 (원본은 서버에 올린 뒤 분석이 끝나면 앱에 둘 이유가 없다)
+  Future<void> _deleteRecorded() async {
+    final p = recordedPath;
+    recordedPath = null;
+    if (p == null || kIsWeb) return;
+    try {
+      final f = File(p);
+      if (await f.exists()) await f.delete();
+    } catch (_) {}
+  }
 
   bool get _realRecording => online && !kIsWeb;
 
@@ -607,28 +620,46 @@ class AppState extends ChangeNotifier {
     recordState = 'ready';
     if (_micOn) {
       _micOn = false;
-      uploading = true;
-      notifyListeners();
       try {
         final path = await _recorder.stop();
         if (path != null) recordedPath = path;
-        await SessionApi.uploadRecording(sessionId, recordedPath!, seconds * 1000);
-      } on ApiException catch (e) {
-        showToast(e.message); // 413(너무 큼) 등. 다시 시도하려면 '다시 녹음'
-      } catch (_) {
-        showToast('녹음 파일을 올리지 못했어요. 다시 시도해 주세요.');
-      } finally {
-        uploading = false;
-      }
+      } catch (_) {}
+      await _upload();
     } else if (seconds < 20 && !online) {
       seconds = 72;
     }
     go('review');
   }
 
+  /// 녹음 파일 올리기. 실패해도 파일은 폰에 남겨 두어 [retryUpload] 로 다시 올릴 수 있다.
+  Future<void> _upload() async {
+    uploading = true;
+    uploadFailed = false;
+    notifyListeners();
+    try {
+      await SessionApi.uploadRecording(sessionId, recordedPath!, seconds * 1000);
+    } on ApiException catch (e) {
+      uploadFailed = true;
+      showToast(e.message); // 413(너무 큼) 등
+    } catch (_) {
+      uploadFailed = true;
+      showToast('녹음 파일을 올리지 못했어요. 다시 올려 주세요.');
+    } finally {
+      uploading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> retryUpload() async {
+    if (recordedPath == null) return;
+    await _upload();
+  }
+
   /// 다시 녹음: 이전 세션을 폐기(원본도 삭제)하고 같은 참여자로 새 세션을 만든다.
   Future<void> redoRecording() async {
     redoModal = false;
+    uploadFailed = false;
+    await _deleteRecorded();
     seconds = 0;
     playing = false;
     playTime = 0;
@@ -736,11 +767,13 @@ class AppState extends ChangeNotifier {
         final info = await SessionApi.getSession(sessionId);
         if (info.status == 'analyzed') {
           t.cancel();
+          _deleteRecorded();
           sSpeakers = await SessionApi.speakers(sessionId);
           assignments = {for (final sp in sSpeakers) if (sp.userId != null) sp.label: sp.userId!};
           go('speakers');
         } else if (info.status == 'failed') {
           t.cancel();
+          _deleteRecorded();
           _fail(info.analysisError ?? 'AI 분석에 실패했어요. 잠시 뒤 다시 시도해 주세요.');
         }
       } on ApiException catch (e) {

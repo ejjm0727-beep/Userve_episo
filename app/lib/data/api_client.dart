@@ -5,8 +5,21 @@ import 'dart:typed_data';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
+import 'package:http_parser/http_parser.dart' show MediaType;
 
 import '../config.dart';
+
+/// 서버는 audio/·image/ 형식만 받는다. 확장자로 형식을 알려 줘야 한다. (안 쓰면 octet-stream 이라 400)
+MediaType _typeOf(String name) {
+  final p = name.toLowerCase();
+  if (p.endsWith('.m4a')) return MediaType('audio', 'mp4');
+  if (p.endsWith('.mp3')) return MediaType('audio', 'mpeg');
+  if (p.endsWith('.wav')) return MediaType('audio', 'wav');
+  if (p.endsWith('.png')) return MediaType('image', 'png');
+  if (p.endsWith('.webp')) return MediaType('image', 'webp');
+  if (p.endsWith('.jpg') || p.endsWith('.jpeg')) return MediaType('image', 'jpeg');
+  return MediaType('application', 'octet-stream');
+}
 
 /// 서버가 돌려준 오류. 응답은 항상 `{"error":{"code","message"}}` 모양이고,
 /// 화면에는 [message]를 그대로 보여 주면 된다. (server/docs/app-guide.md §9)
@@ -140,8 +153,8 @@ class ApiClient {
     return _request(method, path, upload: (req) async {
       if (fields != null) req.fields.addAll(fields);
       req.files.add(filePath != null
-          ? await http.MultipartFile.fromPath(field, filePath)
-          : http.MultipartFile.fromBytes(field, bytes!, filename: filename));
+          ? await http.MultipartFile.fromPath(field, filePath, contentType: _typeOf(filePath))
+          : http.MultipartFile.fromBytes(field, bytes!, filename: filename, contentType: _typeOf(filename)));
     });
   }
 

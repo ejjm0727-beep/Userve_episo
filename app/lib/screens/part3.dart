@@ -301,7 +301,8 @@ class ReviewScreen extends StatelessWidget {
                 border: const Color(0xFFEBD878),
                 onTap: () => s.update(() => s.redoModal = true)),
             const SizedBox(height: 10),
-            Btn(s.uploading ? '올리는 중…' : '이 녹음 사용하기', onTap: s.uploading ? null : () => s.go('analysis')),
+            Btn(s.uploading ? '올리는 중…' : s.uploadFailed ? '다시 올리기' : '이 녹음 사용하기',
+                onTap: s.uploading ? null : s.uploadFailed ? s.retryUpload : () => s.go('analysis')),
             const SizedBox(height: 10),
             // 임시: 오류 화면 확인용 (확인 후 삭제)
             Btn('[임시] 오류 페이지 보기', kind: BtnKind.secondary, onTap: () {
